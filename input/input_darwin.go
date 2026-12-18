@@ -4,6 +4,7 @@ package input
 /*
 #cgo LDFLAGS: -framework ApplicationServices
 #include <stdint.h>
+#include <stdlib.h>
 typedef unsigned short UniChar;
 void od_mouse(int type, double x, double y, int button, int clicks, uint64_t flags);
 void od_scroll(int dy, int dx, uint64_t flags);
@@ -11,6 +12,7 @@ void od_key(int code, int down, uint64_t flags);
 void od_char(UniChar c, uint64_t flags);
 void od_size(double *w, double *h);
 void od_watch(void);
+int od_window(const char *app, int what, double x, double y, double w, double h);
 */
 import "C"
 
@@ -21,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf16"
+	"unsafe"
 )
 
 // CGEventType values: [button] is down, up, dragged.
@@ -145,6 +148,34 @@ func Held() []string {
 
 // Open opens or switches to an app by name.
 func Open(app string) error { return exec.Command("open", "-a", app).Run() }
+
+// Window moves, resizes, minimizes or focuses the main window of the
+// frontmost app whose name contains app, by Accessibility. n is X,Y for move
+// (X,Y,W,H to resize too) and W,H for resize, in points.
+func Window(act, app string, n []float64) error {
+	what, ok := map[string]int{"move": 0, "resize": 1, "min": 3, "focus": 4}[act]
+	want := map[string][]int{"move": {2, 4}, "resize": {2}}[act]
+	if !ok || want != nil && !slices.Contains(want, len(n)) || want == nil && len(n) > 0 {
+		return fmt.Errorf("want window move APP X,Y[,W,H], resize APP W,H, min APP or focus APP")
+	}
+	if act == "focus" {
+		Open(app) // brings the app forward when its name is exact; the raise below needs only a part of it
+	}
+	if len(n) == 4 {
+		what = 2
+	}
+	n = append(n, 0, 0, 0, 0)
+	cs := C.CString(app)
+	defer C.free(unsafe.Pointer(cs))
+	switch err := C.od_window(cs, C.int(what), C.double(n[0]), C.double(n[1]), C.double(n[2]), C.double(n[3])); err {
+	case 0:
+		return nil
+	case -1:
+		return fmt.Errorf("no app %q shows a window", app)
+	default:
+		return fmt.Errorf("accessibility error %d", err)
+	}
+}
 
 // ReleaseAll lets go of every held button and key.
 func ReleaseAll() {

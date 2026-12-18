@@ -63,3 +63,44 @@ void od_watch(void) {
 	pthread_t t;
 	pthread_create(&t, NULL, watch, NULL);
 }
+
+// od_window acts by Accessibility on the main window of the frontmost app
+// whose name contains app: 0 move to x,y, 1 resize to x,y, 2 move to x,y and
+// resize to w,h, 3 minimize, 4 raise. It returns an AXError, or -1 when no
+// such app shows a window.
+int od_window(const char *app, int what, double x, double y, double w, double h) {
+	CFStringRef name = CFStringCreateWithCString(NULL, app, kCFStringEncodingUTF8);
+	CFArrayRef ws = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+	pid_t pid = 0;
+	for (CFIndex i = 0; ws && i < CFArrayGetCount(ws) && !pid; i++) {
+		CFDictionaryRef d = CFArrayGetValueAtIndex(ws, i);
+		CFStringRef owner = CFDictionaryGetValue(d, kCGWindowOwnerName);
+		int layer = -1;
+		CFNumberGetValue(CFDictionaryGetValue(d, kCGWindowLayer), kCFNumberIntType, &layer);
+		if (layer == 0 && owner && CFStringFind(owner, name, kCFCompareCaseInsensitive).location != kCFNotFound)
+			CFNumberGetValue(CFDictionaryGetValue(d, kCGWindowOwnerPID), kCFNumberIntType, &pid);
+	}
+	if (ws) CFRelease(ws);
+	CFRelease(name);
+	if (!pid) return -1;
+	AXUIElementRef a = AXUIElementCreateApplication(pid), win = NULL;
+	AXError err = AXUIElementCopyAttributeValue(a, kAXMainWindowAttribute, (CFTypeRef *)&win);
+	CFRelease(a);
+	if (err) return err;
+	CGPoint p = {x, y};
+	CGSize s = what == 1 ? (CGSize){x, y} : (CGSize){w, h};
+	if (what == 0 || what == 2) {
+		AXValueRef v = AXValueCreate(kAXValueCGPointType, &p);
+		err = AXUIElementSetAttributeValue(win, kAXPositionAttribute, v);
+		CFRelease(v);
+	}
+	if ((what == 1 || what == 2) && !err) {
+		AXValueRef v = AXValueCreate(kAXValueCGSizeType, &s);
+		err = AXUIElementSetAttributeValue(win, kAXSizeAttribute, v);
+		CFRelease(v);
+	}
+	if (what == 3) err = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute, kCFBooleanTrue);
+	if (what == 4) err = AXUIElementPerformAction(win, kAXRaiseAction);
+	CFRelease(win);
+	return err;
+}

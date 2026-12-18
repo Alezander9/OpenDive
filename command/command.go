@@ -35,6 +35,7 @@ text TEXT                              types TEXT literally
 press KEY|COMBO                        press return, press cmd+a, press cmd+shift+4
 sleep MS    wait MS                    wait: until the screen changes, at most MS
 open APP
+window move APP X,Y[,W,H]    window resize APP W,H    window min APP    window focus APP
 rect X1,Y1,X2,Y2    circle X,Y,R    arc X,Y,R,START,END    line X1,Y1,X2,Y2    arrow X1,Y1,X2,Y2    polyline X1,Y1 X2,Y2 ...
 pen X1,Y1 X2,Y2 ...    marker X1,Y1 X2,Y2 ...    eraser X1,Y1 X2,Y2 ...
 write X,Y : TEXT                       handwriting
@@ -288,6 +289,17 @@ func Run(c Cmd, e *Env) error {
 		}
 	case "open":
 		return input.Open(c.Text)
+	case "window":
+		if len(c.Words) < 2 {
+			return fmt.Errorf("want window move|resize|min|focus APP")
+		}
+		var n []float64
+		if len(c.Groups) > 0 {
+			for _, v := range c.Groups[0].N {
+				n = append(n, v*e.Scale)
+			}
+		}
+		return input.Window(c.Words[0], strings.Join(c.Words[1:], " "), n)
 	case "say":
 		e.Overlay.Say(c.Text)
 	case "status":
