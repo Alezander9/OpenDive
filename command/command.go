@@ -54,8 +54,22 @@ Rules:
 - Act at once when a request is clear and its target is visible in the newest frame. Chain lines when you are sure of them (click a field, text, press return).
 - Never repeat a line that already ran unless the newest frame shows it failed. After an action, wait for the next frame to check it.
 - A later request that changes an earlier one wins.
+- hearing: words can still change. Act on them only when what follows cannot change the request; otherwise reply empty and wait for heard.
 - To wait for something to appear, reply empty: a new frame comes when the screen changes.
-- Write done #N when a task is finished. Keep notes of open tasks current: old frames and lines leave your context.`, w, h)
+- Write done #N when a task is finished. Keep notes of open tasks current: old frames and lines leave your context.
+
+Example. A tick:
+#3 typed: search the web for the weather in Paris
+(a frame: Safari, an empty start page)
+Your reply:
+status Weather in Paris
+click 256,40
+text weather in Paris
+press return
+note #3 search sent; next: read the result, tell the user
+The next tick brings did: lines and a frame of the results. Your reply:
+say Paris: 12 C and cloudy
+done #3`, w, h)
 }
 
 // Group is one comma-separated group of numbers, X,Y or X1,Y1,X2,Y2; Rel when
