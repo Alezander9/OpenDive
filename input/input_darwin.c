@@ -66,11 +66,12 @@ void od_watch(void) {
 
 // od_window acts by Accessibility on the main window of the frontmost app
 // whose name contains app: 0 move to x,y, 1 resize to x,y, 2 move to x,y and
-// resize to w,h, 3 minimize, 4 raise. It returns an AXError, or -1 when no
-// such app shows a window.
+// resize to w,h, 3 minimize, 4 raise (unminimized, app in front). It returns an AXError,
+// or -1 when no such app has a window. An app whose windows are all minimized
+// has no main window: raise takes its first window.
 int od_window(const char *app, int what, double x, double y, double w, double h) {
 	CFStringRef name = CFStringCreateWithCString(NULL, app, kCFStringEncodingUTF8);
-	CFArrayRef ws = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+	CFArrayRef ws = CGWindowListCopyWindowInfo(kCGWindowListExcludeDesktopElements, kCGNullWindowID);
 	pid_t pid = 0;
 	for (CFIndex i = 0; ws && i < CFArrayGetCount(ws) && !pid; i++) {
 		CFDictionaryRef d = CFArrayGetValueAtIndex(ws, i);
@@ -85,8 +86,16 @@ int od_window(const char *app, int what, double x, double y, double w, double h)
 	if (!pid) return -1;
 	AXUIElementRef a = AXUIElementCreateApplication(pid), win = NULL;
 	AXError err = AXUIElementCopyAttributeValue(a, kAXMainWindowAttribute, (CFTypeRef *)&win);
-	CFRelease(a);
-	if (err) return err;
+	CFArrayRef all = NULL;
+	if (err && what == 4 && !AXUIElementCopyAttributeValues(a, kAXWindowsAttribute, 0, 1, &all) && CFArrayGetCount(all)) {
+		win = (AXUIElementRef)CFRetain(CFArrayGetValueAtIndex(all, 0));
+		err = 0;
+	}
+	if (all) CFRelease(all);
+	if (err) {
+		CFRelease(a);
+		return err;
+	}
 	CGPoint p = {x, y};
 	CGSize s = what == 1 ? (CGSize){x, y} : (CGSize){w, h};
 	if (what == 0 || what == 2) {
@@ -100,7 +109,12 @@ int od_window(const char *app, int what, double x, double y, double w, double h)
 		CFRelease(v);
 	}
 	if (what == 3) err = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute, kCFBooleanTrue);
-	if (what == 4) err = AXUIElementPerformAction(win, kAXRaiseAction);
+	if (what == 4) {
+		AXUIElementSetAttributeValue(win, kAXMinimizedAttribute, kCFBooleanFalse);
+		err = AXUIElementPerformAction(win, kAXRaiseAction);
+		AXUIElementSetAttributeValue(a, kAXFrontmostAttribute, kCFBooleanTrue);
+	}
 	CFRelease(win);
+	CFRelease(a);
 	return err;
 }

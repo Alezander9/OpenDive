@@ -158,9 +158,6 @@ func Window(act, app string, n []float64) error {
 	if !ok || want != nil && !slices.Contains(want, len(n)) || want == nil && len(n) > 0 {
 		return fmt.Errorf("want window move APP X,Y[,W,H], resize APP W,H, min APP or focus APP")
 	}
-	if act == "focus" {
-		Open(app) // brings the app forward when its name is exact; the raise below needs only a part of it
-	}
 	if len(n) == 4 {
 		what = 2
 	}
@@ -171,7 +168,7 @@ func Window(act, app string, n []float64) error {
 	case 0:
 		return nil
 	case -1:
-		return fmt.Errorf("no app %q shows a window", app)
+		return fmt.Errorf("no app %q has a window", app)
 	default:
 		return fmt.Errorf("accessibility error %d", err)
 	}
