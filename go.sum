@@ -1,0 +1,6 @@
+github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
+github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
+github.com/mainplane-ai/mainplane v0.6.12-0.20261218011935-13551365f0c0 h1:uVIQvJN34FfAJxvbslPoq5WRH/mqNG5ZGd1y0AKPMf4=
+github.com/mainplane-ai/mainplane v0.6.12-0.20261218011935-13551365f0c0/go.mod h1:ALHucBIuypsTVMwnN2Fkeu0ELVCsZnYagWZqwfb/YQ4=
+golang.org/x/image v0.45.0 h1:FMb1nTbH5H9vF55SriQHgFw5GnNL9Jg6L25BwXKzhB0=
+golang.org/x/image v0.45.0/go.mod h1:n62x/7RqlwXDvGsSU4u6IUTUf6KghUZ9Bt7cG/T9Fx4=
