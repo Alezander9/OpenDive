@@ -1,0 +1,128 @@
+// Package overlay draws over the screen through a click-through window: the
+// model's drawings (ink, which the capture keeps so the model sees them) and
+// the HUD (intent cursor, caption, status, thinking ring; left out of capture).
+package overlay
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+type Color [4]float64 // RGBA, 0-1; zero is unset
+
+// Style is a drawing's options. Text is a label's style.
+type Style struct {
+	Color, Fill Color
+	Width       float64
+	ID, Text    string
+}
+
+// Shape is one drawing in screen points. N is its numbers as the command
+// gives them (X,Y pairs, or X,Y,R for circle and arc), Angles an arc's start
+// and end in degrees.
+type Shape struct {
+	Kind   string
+	N      []float64
+	Angles []float64
+	Text   string
+	Style
+}
+
+var colors = map[string]Color{
+	"red": {1, .23, .19, 1}, "orange": {1, .58, 0, 1}, "yellow": {1, .8, 0, 1}, "green": {.2, .78, .35, 1},
+	"blue": {0, .48, 1, 1}, "purple": {.69, .32, .87, 1}, "pink": {1, .18, .33, 1}, "white": {1, 1, 1, 1},
+	"black": {0, 0, 0, 1}, "gray": {.56, .56, .58, 1}, "grey": {.56, .56, .58, 1},
+}
+
+// ParseColor reads a color name or #RRGGBB[AA].
+func ParseColor(s string) (Color, bool) {
+	if c, ok := colors[strings.ToLower(s)]; ok {
+		return c, true
+	}
+	if !strings.HasPrefix(s, "#") || len(s) != 7 && len(s) != 9 {
+		return Color{}, false
+	}
+	v, err := strconv.ParseUint(s[1:], 16, 32)
+	if err != nil {
+		return Color{}, false
+	}
+	if len(s) == 7 {
+		v = v<<8 | 0xff
+	}
+	return Color{float64(v>>24) / 255, float64(v>>16&0xff) / 255, float64(v>>8&0xff) / 255, float64(v&0xff) / 255}, true
+}
+
+// defaults are each kind's style when the command sets none.
+var defaults = map[string]Style{
+	"marker":  {Color: Color{1, .8, 0, .35}, Width: 18},
+	"label":   {Color: colors["black"]},
+	"platter": {Fill: Color{1, 1, 1, .85}},
+	"write":   {Color: colors["red"]},
+	"pen":     {Color: colors["red"], Width: 3},
+}
+
+type Overlay struct {
+	mu     sync.Mutex
+	shapes []Shape
+	n      int // shapes made, for ids
+}
+
+// Draw adds a shape, or replaces the one with its id. An eraser removes the
+// ink (pen and marker strokes) its path passes over.
+func (o *Overlay) Draw(s Shape) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s.Kind == "eraser" {
+		o.shapes = slices.DeleteFunc(o.shapes, func(x Shape) bool { return (x.Kind == "pen" || x.Kind == "marker") && near(x.N, s.N, 20) })
+		o.show()
+		return nil
+	}
+	d, ok := defaults[s.Kind]
+	if !ok {
+		d = Style{Color: colors["red"], Width: 3}
+	}
+	if s.Color == (Color{}) {
+		s.Color = d.Color
+	}
+	if s.Fill == (Color{}) {
+		s.Fill = d.Fill
+	}
+	if s.Width == 0 {
+		s.Width = d.Width
+	}
+	if s.ID == "" {
+		o.n++
+		s.ID = fmt.Sprintf("_%d", o.n)
+	}
+	if i := slices.IndexFunc(o.shapes, func(x Shape) bool { return x.ID == s.ID }); i >= 0 {
+		o.shapes[i] = s
+	} else {
+		o.shapes = append(o.shapes, s)
+	}
+	o.show()
+	return nil
+}
+
+// Clear removes the drawing with id, or all drawings when id is empty.
+func (o *Overlay) Clear(id string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.shapes = slices.DeleteFunc(o.shapes, func(x Shape) bool { return id == "" || x.ID == id })
+	o.show()
+}
+
+// near reports whether any point of a passes within d of any point of b.
+func near(a, b []float64, d float64) bool {
+	for i := 0; i+1 < len(a); i += 2 {
+		for j := 0; j+1 < len(b); j += 2 {
+			if math.Hypot(a[i]-b[j], a[i+1]-b[j+1]) < d {
+				return true
+			}
+		}
+	}
+	return false
+}
