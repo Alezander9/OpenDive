@@ -77,6 +77,7 @@ type Loop struct {
 	raw      Tick
 	wake     chan struct{}
 	changed  chan struct{} // closed at the next frame
+	cut      chan struct{} // closed at the user's next input
 	tasks    []Task        // open
 	ids      int           // tasks made
 	memory   []string
@@ -101,8 +102,9 @@ type line struct {
 }
 
 func New(m *model.Model, l *log.Log, env *command.Env, state func(bool), maxUSD float64) *Loop {
-	lp := &Loop{Model: m, Log: l, Env: env, State: state, MaxUSD: maxUSD, wake: make(chan struct{}, 1), changed: make(chan struct{}), lines: make(chan line, 64)}
+	lp := &Loop{Model: m, Log: l, Env: env, State: state, MaxUSD: maxUSD, wake: make(chan struct{}, 1), changed: make(chan struct{}), cut: make(chan struct{}), lines: make(chan line, 64)}
 	env.Changed = lp.Changed
+	env.Cut = lp.Cut
 	env.Memory = lp.memoryVerb
 	return lp
 }
@@ -139,6 +141,13 @@ func (l *Loop) Changed() <-chan struct{} {
 	return l.changed
 }
 
+// Cut is closed at the user's next input: it ends a sleep or wait at once.
+func (l *Loop) Cut() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cut
+}
+
 // Words adds recognized speech.
 func (l *Loop) Words(w speech.Words) { l.add(func(t *Tick) { t.Words = append(t.Words, w) }) }
 
@@ -165,6 +174,8 @@ func (l *Loop) User(kind string) {
 	if acting && l.skip != nil {
 		*l.skip = true
 	}
+	close(l.cut)
+	l.cut = make(chan struct{})
 	l.mu.Unlock()
 	held := len(input.Held()) > 0
 	if held {

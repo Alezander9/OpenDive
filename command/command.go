@@ -152,7 +152,8 @@ func group(t string) (Group, bool) {
 type Env struct {
 	Scale   float64
 	Overlay *overlay.Overlay
-	Changed func() <-chan struct{}
+	Changed func() <-chan struct{} // closed at the next frame
+	Cut     func() <-chan struct{} // closed at the user's next input
 	Memory  func(c Cmd) error
 }
 
@@ -275,10 +276,14 @@ func Run(c Cmd, e *Env) error {
 			input.Key(ks[i], false)
 		}
 	case "sleep":
-		time.Sleep(time.Duration(num(0)) * time.Millisecond)
+		select {
+		case <-e.Cut():
+		case <-time.After(time.Duration(num(0)) * time.Millisecond):
+		}
 	case "wait":
 		select {
 		case <-e.Changed():
+		case <-e.Cut():
 		case <-time.After(time.Duration(num(0)) * time.Millisecond):
 		}
 	case "open":
