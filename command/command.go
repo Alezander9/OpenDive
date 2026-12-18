@@ -1,0 +1,313 @@
+// Package command is the language the model acts in: the prompt that teaches
+// it, the parser of one streamed line, and the runner that executes it. To try
+// another action shape (say, the model writes code), change this file.
+package command
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Alezander9/OpenDive/input"
+	"github.com/Alezander9/OpenDive/overlay"
+)
+
+// Prompt is the model's instructions for a frame w x h pixels.
+func Prompt(w, h int) string {
+	return fmt.Sprintf(`You operate a Mac live, together with its user. You see the screen as frames of %dx%d pixels, the newest last; a frame comes only when the screen changed. Coordinates are X,Y pixels of the frame.
+Each message from the app is one tick. Its lines:
+#N typed: TEXT / #N heard: TEXT   a request from the user; N is its task number
+hearing: TEXT                     words the user is saying now (not final)
+did: LINE / error: LINE: WHY      your earlier command lines, run or failed
+held: ...                         buttons or keys you still hold
+user input: ...                   the user used the mouse or keyboard; the rest of your reply was skipped and all holds released
+Reply with command lines only, one per line, or with an empty reply when nothing should be done now. Each line runs the moment it is complete. No explanations.
+
+pointer   move X,Y | click X,Y [left|right|middle] [N] | hold mouse|KEY | release | drag X1,Y1 X2,Y2 ... [fast|balanced|deliberate] | scroll DY[,DX] [X,Y]
+keyboard  text TEXT (types it literally) | press KEY or COMBO (press return, press cmd+a, press cmd+shift+4)
+time      sleep MS | wait MS (until the screen changes, at most MS)
+apps      open APP
+draw      rect X1,Y1,X2,Y2 | circle X,Y,R | arc X,Y,R,START,END | line X1,Y1,X2,Y2 | arrow X1,Y1,X2,Y2 | polyline X1,Y1 X2,Y2 ...
+          pen X1,Y1 X2,Y2 ... (ink) | marker X1,Y1 X2,Y2 ... (highlighter) | write X,Y : TEXT (handwriting) | label X,Y [style title|headline|body|caption] : TEXT | platter X1,Y1,X2,Y2
+          options after the shape: COLOR (a name or #RRGGBB[AA]), fill COLOR, width N, id NAME (a later shape with the same id replaces it)
+          clear [ID] removes drawings. Drawings show in the frames you see.
+user      say TEXT (a caption to the user) | status TEXT (the task label) | stop (ends what you are doing)
+memory    note #N TEXT (task notes: goal, exact wording, what is verified, next step) | memorize TEXT (a fact for the whole run) | done #N (task finished) | recall QUERY (search the run's log)
+
+Rules:
+- Act at once when a request is clear and its target is visible in the newest frame. Chain lines when you are sure of them (click a field, text, press return).
+- Never repeat a line that already ran unless the newest frame shows it failed. After an action, wait for the next frame to check it.
+- A later request that changes an earlier one wins.
+- To wait for something to appear, reply empty: a new frame comes when the screen changes.
+- Write done #N when a task is finished. Keep notes of open tasks current: old frames and lines leave your context.`, w, h)
+}
+
+// Group is one comma-separated group of numbers, X,Y or X1,Y1,X2,Y2; Rel when
+// it starts with + or - (a move relative to the pointer).
+type Group struct {
+	N   []float64
+	Rel bool
+}
+
+// Cmd is one parsed line.
+type Cmd struct {
+	Line   string
+	Verb   string
+	Groups []Group
+	Words  []string // other tokens: button, key, speed, style
+	Text   string   // the text of text, say, status, note, memorize, recall, open; after " : " for write and label
+	Style  overlay.Style
+}
+
+// textVerbs take the rest of the line as text.
+var textVerbs = map[string]bool{"text": true, "say": true, "status": true, "memorize": true, "recall": true, "open": true, "note": true, "done": true}
+
+// Parse reads one line.
+func Parse(line string) (Cmd, error) {
+	line = strings.TrimSpace(line)
+	verb, rest, _ := strings.Cut(line, " ")
+	c := Cmd{Line: line, Verb: strings.ToLower(verb)}
+	if textVerbs[c.Verb] {
+		c.Text = rest
+		return c, nil
+	}
+	if before, after, ok := strings.Cut(rest, " : "); ok {
+		rest, c.Text = before, after
+	}
+	toks := strings.Fields(rest)
+	for i := 0; i < len(toks); i++ {
+		t := toks[i]
+		if g, ok := group(t); ok {
+			c.Groups = append(c.Groups, g)
+			continue
+		}
+		if col, ok := overlay.ParseColor(t); ok {
+			c.Style.Color = col
+			continue
+		}
+		if strings.HasPrefix(t, "@") {
+			c.Words = append(c.Words, t[1:])
+			continue
+		}
+		if i+1 < len(toks) {
+			v := toks[i+1]
+			switch t {
+			case "fill":
+				col, ok := overlay.ParseColor(v)
+				if !ok {
+					return c, fmt.Errorf("bad color %q", v)
+				}
+				c.Style.Fill, i = col, i+1
+				continue
+			case "width":
+				w, err := strconv.ParseFloat(v, 64)
+				if err != nil {
+					return c, fmt.Errorf("bad width %q", v)
+				}
+				c.Style.Width, i = w, i+1
+				continue
+			case "id":
+				c.Style.ID, i = v, i+1
+				continue
+			case "style":
+				c.Style.Text, i = v, i+1
+				continue
+			}
+		}
+		c.Words = append(c.Words, strings.ToLower(t))
+	}
+	return c, nil
+}
+
+func group(t string) (Group, bool) {
+	g := Group{Rel: strings.HasPrefix(t, "+") || strings.HasPrefix(t, "-")}
+	for p := range strings.SplitSeq(t, ",") {
+		n, err := strconv.ParseFloat(p, 64)
+		if err != nil {
+			return g, false
+		}
+		g.N = append(g.N, n)
+	}
+	return g, true
+}
+
+// Env is what the runner acts on besides input. Scale is screen points per
+// frame pixel. Changed returns a channel closed at the next frame. Memory runs
+// the verbs the loop owns: stop, note, memorize, done, recall.
+type Env struct {
+	Scale   float64
+	Overlay *overlay.Overlay
+	Changed func() <-chan struct{}
+	Memory  func(c Cmd) error
+}
+
+// speeds are pointer speeds in points per second.
+var speeds = map[string]float64{"fast": 3000, "balanced": 1500, "deliberate": 600}
+
+// Run executes a command.
+func Run(c Cmd, e *Env) error {
+	pt := func(i int) (float64, float64, error) {
+		if i >= len(c.Groups) || len(c.Groups[i].N) != 2 {
+			return 0, 0, fmt.Errorf("want X,Y")
+		}
+		return c.Groups[i].N[0] * e.Scale, c.Groups[i].N[1] * e.Scale, nil
+	}
+	num := func(i int) float64 {
+		if i < len(c.Groups) && len(c.Groups[i].N) > 0 {
+			return c.Groups[i].N[0]
+		}
+		return 0
+	}
+	switch c.Verb {
+	case "move":
+		x, y, err := pt(0)
+		if err != nil {
+			return err
+		}
+		if c.Groups[0].Rel {
+			px, py := input.Pos()
+			x, y = x+px, y+py
+		}
+		e.Overlay.Intent(x, y)
+		input.Move(x, y)
+	case "click":
+		x, y, err := pt(0)
+		if err != nil {
+			return err
+		}
+		b, n := 0, max(1, int(num(1)))
+		for _, w := range c.Words {
+			b = max(b, map[string]int{"right": 1, "middle": 2}[w])
+		}
+		e.Overlay.Intent(x, y)
+		input.Move(x, y)
+		for i := 1; i <= n; i++ {
+			input.Button(b, true, i)
+			input.Button(b, false, i)
+		}
+	case "hold":
+		if len(c.Words) == 0 || c.Words[0] == "mouse" {
+			input.Button(0, true, 1)
+			return nil
+		}
+		return input.Key(c.Words[0], true)
+	case "release":
+		input.ReleaseAll()
+	case "drag":
+		if len(c.Groups) < 2 {
+			return fmt.Errorf("want two or more points")
+		}
+		speed := speeds["fast"]
+		for _, w := range c.Words {
+			if s, ok := speeds[w]; ok {
+				speed = s
+			} else if s, err := strconv.ParseFloat(w, 64); err == nil {
+				speed = s
+			}
+		}
+		x0, y0, err := pt(0)
+		if err != nil {
+			return err
+		}
+		input.Move(x0, y0)
+		input.Button(0, true, 1)
+		for i := 1; i < len(c.Groups); i++ {
+			x, y, err := pt(i)
+			if err != nil {
+				input.Button(0, false, 1)
+				return err
+			}
+			steps := max(1, int(math.Hypot(x-x0, y-y0)/speed*125)) // 8 ms a step
+			for s := 1; s <= steps; s++ {
+				f := float64(s) / float64(steps)
+				input.Move(x0+(x-x0)*f, y0+(y-y0)*f)
+				time.Sleep(8 * time.Millisecond)
+			}
+			x0, y0 = x, y
+		}
+		input.Button(0, false, 1)
+	case "scroll":
+		if len(c.Groups) == 0 {
+			return fmt.Errorf("want DY[,DX]")
+		}
+		if len(c.Groups) > 1 {
+			x, y, err := pt(1)
+			if err != nil {
+				return err
+			}
+			input.Move(x, y)
+		}
+		d := append(c.Groups[0].N, 0)
+		input.Scroll(int(d[0]*e.Scale), int(d[1]*e.Scale))
+	case "text":
+		input.Type(c.Text)
+	case "press":
+		if len(c.Words) != 1 {
+			return fmt.Errorf("want KEY or COMBO")
+		}
+		ks := strings.Split(c.Words[0], "+")
+		for i, k := range ks {
+			if err := input.Key(k, true); err != nil {
+				for _, d := range ks[:i] {
+					input.Key(d, false)
+				}
+				return err
+			}
+		}
+		for i := len(ks) - 1; i >= 0; i-- {
+			input.Key(ks[i], false)
+		}
+	case "sleep":
+		time.Sleep(time.Duration(num(0)) * time.Millisecond)
+	case "wait":
+		select {
+		case <-e.Changed():
+		case <-time.After(time.Duration(num(0)) * time.Millisecond):
+		}
+	case "open":
+		return input.Open(c.Text)
+	case "say":
+		e.Overlay.Say(c.Text)
+	case "status":
+		e.Overlay.Status(c.Text)
+	case "clear":
+		id := ""
+		if len(c.Words) > 0 {
+			id = c.Words[0]
+		}
+		e.Overlay.Clear(id)
+	case "stop", "note", "memorize", "done", "recall":
+		return e.Memory(c)
+	default:
+		return draw(c, e)
+	}
+	return nil
+}
+
+// draw puts a shape on the overlay, in screen points.
+func draw(c Cmd, e *Env) error {
+	s := overlay.Shape{Kind: c.Verb, Text: c.Text, Style: c.Style}
+	if n, err := strconv.Atoi(strings.TrimPrefix(c.Verb, "pen")); err == nil && n >= 2 && n <= 7 { // pen2-pen7: pen widths
+		s.Kind, s.Style.Width = "pen", float64(n)
+	}
+	for _, g := range c.Groups {
+		for i := range g.N {
+			if c.Verb == "arc" && i >= 3 { // angles are not points
+				s.Angles = append(s.Angles, g.N[i])
+				continue
+			}
+			s.N = append(s.N, g.N[i]*e.Scale)
+		}
+	}
+	want := map[string]int{"rect": 4, "platter": 4, "line": 4, "arrow": 4, "circle": 3, "arc": 3, "write": 2, "label": 2, "polyline": -4, "pen": -4, "marker": -4, "eraser": -4}
+	n, ok := want[s.Kind]
+	if !ok {
+		return fmt.Errorf("unknown command %q", c.Verb)
+	}
+	if n > 0 && len(s.N) != n || n < 0 && (len(s.N) < -n || len(s.N)%2 != 0) || s.Kind == "arc" && len(s.Angles) != 2 {
+		return fmt.Errorf("wrong number of coordinates")
+	}
+	return e.Overlay.Draw(s)
+}
