@@ -340,7 +340,9 @@ func (l *Loop) runner() {
 		switch {
 		case err == nil:
 			l.event("did", "did: "+ln.cmd)
-		case !*ln.skip:
+		case *ln.skip:
+			ln.rec.Err = "skipped"
+		default:
 			ln.rec.Err = err.Error()
 			l.event("error", "error: "+ln.cmd+": "+err.Error())
 		}
