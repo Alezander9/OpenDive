@@ -100,7 +100,7 @@ type Tick struct {
 	Images  []string `json:"images,omitempty"`
 	Text    string   `json:"text,omitempty"`
 	Steered []string `json:"steered,omitempty"`
-	Lines   []Line   `json:"lines,omitempty"`
+	Lines   []*Line  `json:"lines,omitempty"`
 	Input   int      `json:"input"` // tokens: uncached input, cached, output
 	Cached  int      `json:"cached"`
 	Output  int      `json:"output"`

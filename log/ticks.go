@@ -32,7 +32,7 @@ func first(t Tick) Line {
 	if len(t.Lines) == 0 {
 		return Line{}
 	}
-	return t.Lines[0]
+	return *t.Lines[0]
 }
 
 // span is a stage's length in ms, or -1 when either end did not happen.

@@ -246,8 +246,8 @@ func (l *Loop) start(ctx context.Context) {
 		rec.Sent = l.Log.Ms(time.Now())
 		r, err := l.Model.Send(ctx, jpgs, rec.Text, func(s string) {
 			mu.Lock()
-			rec.Lines = append(rec.Lines, log.Line{Text: s, Done: l.Log.Ms(time.Now())})
-			lr := &rec.Lines[len(rec.Lines)-1]
+			lr := &log.Line{Text: s, Done: l.Log.Ms(time.Now())}
+			rec.Lines = append(rec.Lines, lr)
 			mu.Unlock()
 			wg.Add(1)
 			l.mu.Lock()
