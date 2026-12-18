@@ -94,8 +94,7 @@ const (
 	settleGap = 50 * time.Millisecond  // settled: no change for this long
 	settleCap = 300 * time.Millisecond // or this long after our action
 	// noise is the pixels a frame must change to count: fewer is a caret
-	// blink, or the 11x11 px spot in the Neo's menu bar that changes about
-	// 25 px in every frame while it is captured.
+	// blink.
 	noise = 40
 )
 
@@ -105,10 +104,11 @@ var actQuiet = map[string]time.Duration{"click": 100 * time.Millisecond, "drag":
 // changed counts the pixels whose color differs. It looks at the whole frame,
 // not the dirty rects: a frame's rects are relative to the last frame the
 // screen drew, not the last one captured, so a change in a dropped frame (at
-// the frame rate cap, e.g. while the HUD animates) is missing from them.
+// the frame rate cap, e.g. while the HUD animates) is missing from them. The
+// menu bar is left out: its clock and status icons change on their own.
 func changed(a, b *image.RGBA) int {
 	n := 0
-	for i := 0; i < len(b.Pix); i += 4 {
+	for i := b.Stride * (b.Rect.Dy()*3/100 + 1); i < len(b.Pix); i += 4 {
 		if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] {
 			n++
 		}

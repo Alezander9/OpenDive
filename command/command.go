@@ -61,8 +61,7 @@ Rules:
 Example. A tick:
 #3 typed: search the web for the weather in Paris
 (a frame: Safari, an empty start page)
-Your reply:
-status Weather in Paris
+Your reply (actions first: every line before them delays them):
 click 256,40
 text weather in Paris
 press return
