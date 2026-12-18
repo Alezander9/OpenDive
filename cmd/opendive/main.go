@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/mainplane-ai/mainplane/pkg/provider"
 
@@ -47,6 +48,7 @@ func main() {
 	ctxCap := flag.Int("cap", 6000, "rebuild the context past this many tokens")
 	maxUSD := flag.Float64("maxusd", 5, "stop when the run has spent this much")
 	chatgpt := flag.String("chatgpt", "", "use the ChatGPT plan: a dir with the login's chatgpt.json, instead of a key")
+	listenOn := flag.Bool("listen", false, "start with listening on")
 	flag.Parse()
 
 	key := os.Getenv("OPENAI_API_KEY")
@@ -96,6 +98,9 @@ func main() {
 		if err := capture.Start(*width, *fps, ov.InkWindow(), loop.Frame); err != nil {
 			fail(err)
 		}
+		if *listenOn {
+			tray.ToggleListen()
+		}
 		go func() {
 			sc := bufio.NewScanner(os.Stdin)
 			for sc.Scan() {
@@ -108,27 +113,33 @@ func main() {
 	})
 }
 
-// listen turns speech on and off from the tray.
+// listen turns speech on and off from the tray, off the main thread: the
+// first start can take a while.
 func listen(loop **tick.Loop) func(bool) {
+	var mu sync.Mutex
 	var stop func()
 	return func(on bool) {
-		if stop != nil {
-			stop()
-			stop = nil
-		}
-		if !on {
-			return
-		}
-		var err error
-		if stop, err = speech.Listen(func(w speech.Words) {
-			if w.Final {
-				(*loop).Instruct("heard", w.Text)
-			} else {
-				(*loop).Words(w)
+		go func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if stop != nil {
+				stop()
+				stop = nil
 			}
-		}); err != nil {
-			fmt.Fprintln(os.Stderr, "opendive:", err)
-		}
+			if !on {
+				return
+			}
+			var err error
+			if stop, err = speech.Listen(func(w speech.Words) {
+				if w.Final {
+					(*loop).Instruct("heard", w.Text)
+				} else {
+					(*loop).Words(w)
+				}
+			}); err != nil {
+				fmt.Fprintln(os.Stderr, "opendive:", err)
+			}
+		}()
 	}
 }
 

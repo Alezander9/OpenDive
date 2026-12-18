@@ -75,6 +75,10 @@ static NSMenuItem *add(NSMenu *m, NSString *title, SEL sel) {
 	return i;
 }
 
+void od_tray_toggle_listen(void) {
+	dispatch_async(dispatch_get_main_queue(), ^{ [tray toggleListen]; });
+}
+
 void od_tray_run(void) {
 	[NSApplication sharedApplication];
 	NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;

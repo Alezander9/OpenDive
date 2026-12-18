@@ -7,6 +7,7 @@ package tray
 #cgo CFLAGS: -x objective-c -fobjc-arc
 #cgo LDFLAGS: -framework AppKit -framework Carbon
 void od_tray_run(void);
+void od_tray_toggle_listen(void);
 */
 import "C"
 
@@ -32,6 +33,9 @@ func Run(m Menu, main func()) {
 	go main()
 	C.od_tray_run()
 }
+
+// ToggleListen turns listening on or off, as the menu does.
+func ToggleListen() { C.od_tray_toggle_listen() }
 
 //export odTyped
 func odTyped(c *C.char) { menu.Type(C.GoString(c)) }

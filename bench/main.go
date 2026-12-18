@@ -4,8 +4,9 @@
 //
 //	go run ./bench [-n 16] [-tasks button,appear,form,correct] -- <opendive flags>
 //
-// Latency is from the instruction to the first mouse down; for appear, from
-// the GO circle shown to the first mouse down. Typed tasks use the server's
+// Latency is from the instruction (with -voice, the end of saying it) to the
+// first mouse down; for appear, from the GO circle shown to the first mouse
+// down. Typed tasks use the server's
 // receive time of the down, since the page's clock drifts from the Mac's
 // (performance.timeOrigin is fixed at page load; 362 ms seen after days).
 package main
@@ -26,6 +27,8 @@ import (
 )
 
 var fixture = flag.String("fixture", "http://127.0.0.1:8765", "the fixture server")
+
+var voice = flag.Bool("voice", false, "say each instruction aloud (opendive needs -listen and the mic)")
 
 var fruit = strings.Fields("Apple Banana Cherry Grape Kiwi Lemon Mango Melon Orange Peach Pear Plum")
 
@@ -103,10 +106,15 @@ func trial(task string, in io.Writer) (float64, bool) {
 	seq := post(name, p)
 	time.Sleep(1200 * time.Millisecond)
 	sent := now()
-	fmt.Fprintln(in, say[0])
-	if len(say) > 1 {
-		time.Sleep(500 * time.Millisecond)
-		fmt.Fprintln(in, say[1])
+	if *voice {
+		check(exec.Command("say", strings.Join(say, " ")).Run())
+		sent = now()
+	} else {
+		fmt.Fprintln(in, say[0])
+		if len(say) > 1 {
+			time.Sleep(500 * time.Millisecond)
+			fmt.Fprintln(in, say[1])
+		}
 	}
 	wait := map[bool]time.Duration{true: 15 * time.Second, false: 8 * time.Second}[task == "appear"]
 	var ev []event
