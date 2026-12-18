@@ -2,7 +2,7 @@ github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNU
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
 github.com/k2-fsa/sherpa-onnx-go-macos v1.13.8 h1:TQFOntGvoH+L+9HpmKukq6cDag674W7YQr3680KK0Q8=
 github.com/k2-fsa/sherpa-onnx-go-macos v1.13.8/go.mod h1:ZOhUAXC62Unj0ZNfu6zxSFKcW96aXf7P3BsqiUyOBbE=
-github.com/mainplane-ai/mainplane v0.6.12-0.20261218043431-418b77c57f33 h1:hWZ/fHW4IjLOLEbzv9s6EWCOIaiRvTETKiWYrF3p80g=
-github.com/mainplane-ai/mainplane v0.6.12-0.20261218043431-418b77c57f33/go.mod h1:ALHucBIuypsTVMwnN2Fkeu0ELVCsZnYagWZqwfb/YQ4=
+github.com/mainplane-ai/mainplane v0.6.12-0.20261218214012-9e4324360572 h1:xYQU7Fu/2tggXJSGfZyC8JmX75gtHo+8L29m03/chlo=
+github.com/mainplane-ai/mainplane v0.6.12-0.20261218214012-9e4324360572/go.mod h1:ALHucBIuypsTVMwnN2Fkeu0ELVCsZnYagWZqwfb/YQ4=
 golang.org/x/image v0.45.0 h1:FMb1nTbH5H9vF55SriQHgFw5GnNL9Jg6L25BwXKzhB0=
 golang.org/x/image v0.45.0/go.mod h1:n62x/7RqlwXDvGsSU4u6IUTUf6KghUZ9Bt7cG/T9Fx4=
