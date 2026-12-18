@@ -16,7 +16,9 @@ import (
 // after our own action, newest only; words and the user's requests go as
 // text. A tick is sent only for something new for the model: a request,
 // words, an error, or, while a task is open, a changed screen (idle
-// discipline: a quiet screen or no task costs nothing).
+// discipline: a quiet screen or no task costs nothing). A changed screen
+// waits until the reply in flight has ended and its lines have run: most
+// such changes are its own, and its last line may close the task.
 func (d *decider) decide(t *Tick) *Send {
 	trigger := false
 	for _, e := range t.Events {
@@ -46,7 +48,7 @@ func (d *decider) decide(t *Tick) *Send {
 		}
 	}
 	newFrame := d.frame != nil && d.frame != d.sent
-	if !trigger && !(newFrame && len(t.Tasks) > 0) && !d.waiting {
+	if !trigger && !(newFrame && len(t.Tasks) > 0 && !t.Acting) && !d.waiting {
 		return nil
 	}
 	// Hold while the user is busy, and until the screen settles after our action.

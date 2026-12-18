@@ -27,12 +27,12 @@ import (
 
 // Tick is all raw data since the last tick.
 type Tick struct {
-	Frames   []capture.Frame
-	Words    []speech.Words
-	Events   []Event
-	Tasks    []Task // open tasks
-	InFlight bool   // a reply is still streaming
-	Now      time.Time
+	Frames []capture.Frame
+	Words  []speech.Words
+	Events []Event
+	Tasks  []Task // open tasks
+	Acting bool   // a reply streams or its lines run
+	Now    time.Time
 }
 
 // Event is something that happened: typed, heard, user (the user's own mouse
@@ -109,6 +109,11 @@ func (l *Loop) add(f func(t *Tick)) {
 	l.mu.Lock()
 	f(&l.raw)
 	l.mu.Unlock()
+	l.poke()
+}
+
+// poke wakes the loop.
+func (l *Loop) poke() {
 	select {
 	case l.wake <- struct{}{}:
 	default:
@@ -186,8 +191,8 @@ func (l *Loop) Run(ctx context.Context) {
 		}
 		l.mu.Lock()
 		t := l.raw
-		l.raw = Tick{InFlight: l.inFlight, Now: time.Now()}
-		t.InFlight, t.Now = l.inFlight, time.Now()
+		l.raw = Tick{}
+		t.Acting, t.Now = l.inFlight || l.busy > 0, time.Now()
 		t.Tasks = slices.Clone(l.tasks)
 		l.mu.Unlock()
 		collect := t.Now
@@ -273,6 +278,7 @@ func (l *Loop) start(ctx context.Context) {
 			l.State(false)
 		}
 		l.mu.Unlock()
+		l.poke()    // frames held while acting
 		go func() { // the record is complete when its lines have run
 			wg.Wait()
 			mu.Lock()
@@ -308,6 +314,7 @@ func (l *Loop) runner() {
 		l.mu.Lock()
 		l.busy--
 		l.mu.Unlock()
+		l.poke() // frames held while acting
 		ln.done()
 	}
 }
