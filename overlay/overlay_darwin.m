@@ -164,6 +164,7 @@ void od_overlay_init(void) {
 	dispatch_sync(dispatch_get_main_queue(), ^{
 		ink = [InkView new], hudView = [HudView new];
 		inkPanel = panel(ink), hudPanel = panel(hudView);
+		hudPanel.sharingType = NSWindowSharingNone; // the window filter alone lost it after some clicks
 		// Redraw the HUD while something on it moves or fades, and the ink while a pen draws.
 		[NSTimer scheduledTimerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *t) {
 			if (hudView.thinking || (hudView.intentAt && -hudView.intentAt.timeIntervalSinceNow < 1.5) ||
