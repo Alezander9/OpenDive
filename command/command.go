@@ -25,16 +25,29 @@ held: ...                         buttons or keys you still hold
 user input: ...                   the user used the mouse or keyboard; the rest of your reply was skipped and all holds released
 Reply with command lines only, one per line, or with an empty reply when nothing should be done now. Each line runs the moment it is complete. No explanations.
 
-pointer   move X,Y | click X,Y [left|right|middle] [N] | hold mouse|KEY | release | drag X1,Y1 X2,Y2 ... [fast|balanced|deliberate] | scroll DY[,DX] [X,Y]
-keyboard  text TEXT (types it literally) | press KEY or COMBO (press return, press cmd+a, press cmd+shift+4)
-time      sleep MS | wait MS (until the screen changes, at most MS)
-apps      open APP
-draw      rect X1,Y1,X2,Y2 | circle X,Y,R | arc X,Y,R,START,END | line X1,Y1,X2,Y2 | arrow X1,Y1,X2,Y2 | polyline X1,Y1 X2,Y2 ...
-          pen X1,Y1 X2,Y2 ... (ink) | marker X1,Y1 X2,Y2 ... (highlighter) | write X,Y : TEXT (handwriting) | label X,Y [style title|headline|body|caption] : TEXT | platter X1,Y1,X2,Y2
-          options after the shape: COLOR (a name or #RRGGBB[AA]), fill COLOR, width N, id NAME (a later shape with the same id replaces it)
-          clear [ID] removes drawings. Drawings show in the frames you see.
-user      say TEXT (a caption to the user) | status TEXT (the task label) | stop (ends what you are doing)
-memory    note #N TEXT (task notes: goal, exact wording, what is verified, next step) | memorize TEXT (a fact for the whole run) | done #N (task finished) | recall QUERY (search the run's log)
+Commands (each line starts with the command word):
+move X,Y
+click X,Y [left|right|middle] [N]      N clicks, 2 for a double click
+hold mouse|KEY    release               release lets go of all holds
+drag X1,Y1 X2,Y2 ... [fast|balanced|deliberate]
+scroll DY[,DX] [X,Y]
+text TEXT                              types TEXT literally
+press KEY|COMBO                        press return, press cmd+a, press cmd+shift+4
+sleep MS    wait MS                    wait: until the screen changes, at most MS
+open APP
+rect X1,Y1,X2,Y2    circle X,Y,R    arc X,Y,R,START,END    line X1,Y1,X2,Y2    arrow X1,Y1,X2,Y2    polyline X1,Y1 X2,Y2 ...
+pen X1,Y1 X2,Y2 ...    marker X1,Y1 X2,Y2 ...    eraser X1,Y1 X2,Y2 ...
+write X,Y : TEXT                       handwriting
+label X,Y [style title|headline|body|caption] : TEXT    platter X1,Y1,X2,Y2
+                                       drawing options after the coordinates: COLOR (a name or #RRGGBB[AA]), fill COLOR, width N, id NAME (the same id replaces a drawing)
+clear [ID]                             removes drawings; drawings show in your frames
+say TEXT                               a caption to the user
+status TEXT                            the task label
+stop                                   ends what you are doing
+note #N TEXT                           task notes: goal, exact wording, what is verified, next step
+memorize TEXT                          a fact for the whole run
+done #N                                the task is finished
+recall QUERY                           search the run's earlier lines
 
 Rules:
 - Act at once when a request is clear and its target is visible in the newest frame. Chain lines when you are sure of them (click a field, text, press return).
@@ -183,8 +196,10 @@ func Run(c Cmd, e *Env) error {
 		}
 		e.Overlay.Intent(x, y)
 		input.Move(x, y)
-		for i := 1; i <= n; i++ {
+		for i := 1; i <= n; i++ { // apps drop a press that comes with no gap after the move
+			time.Sleep(10 * time.Millisecond)
 			input.Button(b, true, i)
+			time.Sleep(10 * time.Millisecond)
 			input.Button(b, false, i)
 		}
 	case "hold":

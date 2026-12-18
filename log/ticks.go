@@ -25,7 +25,7 @@ var stages = []struct {
 	{"first", "f", func(t Tick) (float64, float64) { return t.Sent, t.First }},
 	{"line", "l", func(t Tick) (float64, float64) { return t.First, first(t).Done }},
 	{"run", "r", func(t Tick) (float64, float64) { return first(t).Done, first(t).Ran }},
-	{"rest", "-", func(t Tick) (float64, float64) { return max(first(t).Ran, t.First), t.End }},
+	{"rest", "-", func(t Tick) (float64, float64) { return max(first(t).Ran, t.First, t.Sent), t.End }},
 }
 
 func first(t Tick) Line {

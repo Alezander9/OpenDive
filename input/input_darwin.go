@@ -48,7 +48,7 @@ var mods = map[int]uint64{55: 1 << 20, 56: 1 << 17, 58: 1 << 19, 59: 1 << 18, 63
 var state struct {
 	sync.Mutex
 	x, y  float64
-	down  []int // buttons
+	down  []int    // buttons
 	keys  []string // keys held with Key(name, true)
 	flags uint64
 }

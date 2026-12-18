@@ -5,6 +5,8 @@
 // mark tags our own events, so the tap below sees only the user's.
 static const int64_t mark = 0x0D17E;
 
+static CGEventSourceRef src;
+
 static void post(CGEventRef e, CGEventFlags flags) {
 	CGEventSetFlags(e, flags);
 	CGEventSetIntegerValueField(e, kCGEventSourceUserData, mark);
@@ -13,26 +15,29 @@ static void post(CGEventRef e, CGEventFlags flags) {
 }
 
 void od_mouse(int type, double x, double y, int button, int clicks, uint64_t flags) {
-	CGEventRef e = CGEventCreateMouseEvent(NULL, type, CGPointMake(x, y), button);
+	CGEventRef e = CGEventCreateMouseEvent(src, type, CGPointMake(x, y), button);
 	CGEventSetIntegerValueField(e, kCGMouseEventClickState, clicks);
 	post(e, flags);
 }
 
 void od_scroll(int dy, int dx, uint64_t flags) {
-	post(CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, dy, dx), flags);
+	post(CGEventCreateScrollWheelEvent(src, kCGScrollEventUnitPixel, 2, dy, dx), flags);
 }
 
 void od_key(int code, int down, uint64_t flags) {
-	post(CGEventCreateKeyboardEvent(NULL, code, down), flags);
+	post(CGEventCreateKeyboardEvent(src, code, down), flags);
 }
 
 void od_char(UniChar c, uint64_t flags) {
 	for (int down = 1; down >= 0; down--) {
-		CGEventRef e = CGEventCreateKeyboardEvent(NULL, 0, down);
+		CGEventRef e = CGEventCreateKeyboardEvent(src, 0, down);
 		CGEventKeyboardSetUnicodeString(e, 1, &c);
 		post(e, flags);
 	}
 }
+
+// Events from the HID system state source act like the hardware's.
+__attribute__((constructor)) static void init(void) { src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState); }
 
 void od_size(double *w, double *h) {
 	CGRect r = CGDisplayBounds(CGMainDisplayID());

@@ -66,9 +66,9 @@ type built struct {
 }
 
 type Loop struct {
-	Model *model.Model
-	Log   *log.Log
-	Env   *command.Env
+	Model  *model.Model
+	Log    *log.Log
+	Env    *command.Env
 	State  func(acting bool) // shows whether a reply streams
 	MaxUSD float64           // the run stops when its spend passes this
 
@@ -76,8 +76,8 @@ type Loop struct {
 	raw      Tick
 	wake     chan struct{}
 	changed  chan struct{} // closed at the next frame
-	tasks    []Task // open
-	ids      int    // tasks made
+	tasks    []Task        // open
+	ids      int           // tasks made
 	memory   []string
 	said     []string // every text line sent, for recall
 	d        decider
