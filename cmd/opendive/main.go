@@ -1,0 +1,134 @@
+// Command opendive runs the live loop: it watches the screen, takes the
+// user's instructions (typed in the tray window or on stdin, one per line),
+// and acts. "opendive ticks [-follow] [run.jsonl]" shows a run's timings.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/mainplane-ai/mainplane/pkg/provider"
+
+	"github.com/Alezander9/OpenDive/capture"
+	"github.com/Alezander9/OpenDive/command"
+	"github.com/Alezander9/OpenDive/input"
+	"github.com/Alezander9/OpenDive/log"
+	"github.com/Alezander9/OpenDive/model"
+	"github.com/Alezander9/OpenDive/overlay"
+	"github.com/Alezander9/OpenDive/speech"
+	"github.com/Alezander9/OpenDive/tick"
+	"github.com/Alezander9/OpenDive/tray"
+)
+
+func main() {
+	home, _ := os.UserHomeDir()
+	dir := flag.String("dir", filepath.Join(home, ".opendive"), "where runs are logged")
+	if len(os.Args) > 1 && os.Args[1] == "ticks" {
+		fs := flag.NewFlagSet("ticks", flag.ExitOnError)
+		follow := fs.Bool("follow", false, "keep reading as the run goes")
+		fs.Parse(os.Args[2:])
+		if err := log.Ticks(os.Stdout, *dir, fs.Arg(0), *follow); err != nil {
+			fail(err)
+		}
+		return
+	}
+	modelName := flag.String("model", "gpt-6.1-terra", "OpenAI model")
+	tier := flag.String("tier", "fast", "service tier")
+	effort := flag.String("effort", "none", "reasoning effort")
+	width := flag.Int("width", 512, "frame width in pixels")
+	fps := flag.Int("fps", 30, "most frames a second")
+	keyFile := flag.String("key", "", "file with the OpenAI key (default $OPENAI_API_KEY)")
+	maxUSD := flag.Float64("maxusd", 5, "stop when the run has spent this much")
+	flag.Parse()
+
+	key := os.Getenv("OPENAI_API_KEY")
+	if *keyFile != "" {
+		b, err := os.ReadFile(*keyFile)
+		if err != nil {
+			fail(err)
+		}
+		key = strings.TrimSpace(string(b))
+	}
+	if key == "" {
+		fail(fmt.Errorf("no OpenAI key: set OPENAI_API_KEY or -key"))
+	}
+	params := map[string]json.RawMessage{
+		"reasoning":         json.RawMessage(fmt.Sprintf(`{"effort":%q}`, *effort)),
+		"max_output_tokens": json.RawMessage(`256`),
+	}
+	if *tier != "default" {
+		params["service_tier"] = json.RawMessage(fmt.Sprintf("%q", *tier))
+	}
+
+	var loop *tick.Loop
+	var ov *overlay.Overlay
+	tray.Run(tray.Menu{
+		Type:   func(s string) { loop.Instruct("typed", s) },
+		Listen: listen(&loop),
+		Clear:  func() { ov.Clear("") },
+		Quit:   func() { os.Exit(0) },
+	}, func() {
+		ov = overlay.New()
+		sw, sh := input.Size()
+		lg, err := log.Open(*dir, map[string]any{"model": *modelName, "tier": *tier, "effort": *effort, "width": *width, "screen": []float64{sw, sh}})
+		if err != nil {
+			fail(err)
+		}
+		fmt.Fprintln(os.Stderr, "opendive: logging to", lg.Path)
+		h := *width * int(sh) / int(sw)
+		m := model.New(provider.OpenAI("", key), *modelName, params, command.Prompt(*width, h))
+		env := &command.Env{Scale: sw / float64(*width), Overlay: ov}
+		loop = tick.New(m, lg, env, func(acting bool) {
+			ov.Thinking(acting)
+			tray.State(map[bool]string{true: "acting"}[acting])
+		}, *maxUSD)
+		input.Watch(loop.User)
+		if err := capture.Start(*width, *fps, ov.InkWindow(), loop.Frame); err != nil {
+			fail(err)
+		}
+		go func() {
+			sc := bufio.NewScanner(os.Stdin)
+			for sc.Scan() {
+				if s := strings.TrimSpace(sc.Text()); s != "" {
+					loop.Instruct("typed", s)
+				}
+			}
+		}()
+		loop.Run(context.Background())
+	})
+}
+
+// listen turns speech on and off from the tray.
+func listen(loop **tick.Loop) func(bool) {
+	var stop func()
+	return func(on bool) {
+		if stop != nil {
+			stop()
+			stop = nil
+		}
+		if !on {
+			return
+		}
+		var err error
+		if stop, err = speech.Listen(func(w speech.Words) {
+			if w.Final {
+				(*loop).Instruct("heard", w.Text)
+			} else {
+				(*loop).Words(w)
+			}
+		}); err != nil {
+			fmt.Fprintln(os.Stderr, "opendive:", err)
+		}
+	}
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "opendive:", err)
+	os.Exit(1)
+}
