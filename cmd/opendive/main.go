@@ -45,6 +45,7 @@ func main() {
 	fps := flag.Int("fps", 30, "most frames a second")
 	keyFile := flag.String("key", "", "file with the OpenAI key (default $OPENAI_API_KEY)")
 	maxUSD := flag.Float64("maxusd", 5, "stop when the run has spent this much")
+	chatgpt := flag.String("chatgpt", "", "use the ChatGPT plan: a dir with the login's chatgpt.json, instead of a key")
 	flag.Parse()
 
 	key := os.Getenv("OPENAI_API_KEY")
@@ -55,7 +56,7 @@ func main() {
 		}
 		key = strings.TrimSpace(string(b))
 	}
-	if key == "" {
+	if key == "" && *chatgpt == "" {
 		fail(fmt.Errorf("no OpenAI key: set OPENAI_API_KEY or -key"))
 	}
 	params := map[string]json.RawMessage{
@@ -82,7 +83,11 @@ func main() {
 		}
 		fmt.Fprintln(os.Stderr, "opendive: logging to", lg.Path)
 		h := *width * int(sh) / int(sw)
-		m := model.New(provider.OpenAI("", key), *modelName, params, command.Prompt(*width, h))
+		p := provider.OpenAI("", key)
+		if *chatgpt != "" {
+			p = provider.ChatGPT("", *chatgpt)
+		}
+		m := model.New(p, *modelName, params, command.Prompt(*width, h))
 		env := &command.Env{Scale: sw / float64(*width), Overlay: ov}
 		loop = tick.New(m, lg, env, ov.Thinking, *maxUSD)
 		input.Watch(loop.User)
