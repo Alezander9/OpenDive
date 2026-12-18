@@ -36,6 +36,32 @@ func (m *Model) add(kind statefile.Kind, typ string, body []byte) {
 	m.req.Context = append(m.req.Context, statefile.Record{Header: h, Body: body})
 }
 
+// Rebuild keeps the instructions, which stay a cached prefix, and the last
+// keep ticks with each image replaced by a short text, so the model still
+// sees its own recent replies. The next Send sends the context whole.
+func (m *Model) Rebuild(keep int) {
+	c := m.req.Context
+	from, steps := 2, 0
+	for i := len(c) - 1; i >= 2; i-- {
+		if c[i].Kind == statefile.Step {
+			if steps++; steps > keep {
+				from = i + 1
+				break
+			}
+		}
+	}
+	kept := slices.Clone(c[from:])
+	m.req.Context = c[:2:2]
+	for _, r := range kept {
+		if r.Type == "image/jpeg" {
+			m.add(statefile.System, "text/plain", []byte("(an older frame, dropped)"))
+			continue
+		}
+		r.N = len(m.req.Context) + 1
+		m.req.Context = append(m.req.Context, r)
+	}
+}
+
 // Reply is how a reply went: when its first text came, and its usage.
 type Reply struct {
 	First time.Time

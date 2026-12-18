@@ -44,6 +44,7 @@ func main() {
 	width := flag.Int("width", 512, "frame width in pixels")
 	fps := flag.Int("fps", 30, "most frames a second")
 	keyFile := flag.String("key", "", "file with the OpenAI key (default $OPENAI_API_KEY)")
+	ctxCap := flag.Int("cap", 16000, "rebuild the context past this many tokens")
 	maxUSD := flag.Float64("maxusd", 5, "stop when the run has spent this much")
 	chatgpt := flag.String("chatgpt", "", "use the ChatGPT plan: a dir with the login's chatgpt.json, instead of a key")
 	flag.Parse()
@@ -90,6 +91,7 @@ func main() {
 		m := model.New(p, *modelName, params, command.Prompt(*width, h))
 		env := &command.Env{Scale: sw / float64(*width), Overlay: ov}
 		loop = tick.New(m, lg, env, ov.Thinking, *maxUSD)
+		loop.Cap = *ctxCap
 		input.Watch(loop.User)
 		if err := capture.Start(*width, *fps, ov.InkWindow(), loop.Frame); err != nil {
 			fail(err)

@@ -71,6 +71,7 @@ type Loop struct {
 	Env    *command.Env
 	State  func(acting bool) // shows whether a reply streams
 	MaxUSD float64           // the run stops when its spend passes this
+	Cap    int               // the context is rebuilt past this many tokens; 0 never
 
 	mu       sync.Mutex
 	raw      Tick
@@ -88,6 +89,8 @@ type Loop struct {
 	lines    chan line
 	busy     int // lines queued or running
 	spent    float64
+	tokens   int    // the context's size at the last reply
+	lastJPG  []byte // the last frame sent
 }
 
 type line struct {
@@ -232,13 +235,26 @@ func (l *Loop) Run(ctx context.Context) {
 func (l *Loop) start(ctx context.Context) {
 	b := l.next
 	l.next, l.inFlight = nil, true
+	text := b.text
+	if l.Cap > 0 && l.tokens > l.Cap {
+		l.Log.Event("rebuild", map[string]any{"tokens": l.tokens})
+		l.Model.Rebuild(keepTicks)
+		l.tokens = 0
+		b.text = append(l.recap(), b.text...)
+		if b.jpg == nil {
+			b.jpg = l.lastJPG
+		}
+	}
+	if b.jpg != nil {
+		l.lastJPG = b.jpg
+	}
 	l.n++
 	skip := false
 	l.skip = &skip
 	rec := &log.Tick{Kind: "tick", N: l.n, Empty: l.empty, Frames: b.frames, Change: l.Log.Ms(b.change), Collect: l.Log.Ms(b.collect),
 		Decide: l.Log.Ms(b.decide), Encode: l.Log.Ms(b.encoded), Text: strings.Join(b.text, "\n")}
 	l.empty = 0
-	l.said = append(l.said, b.text...)
+	l.said = append(l.said, text...)
 	var jpgs [][]byte
 	if b.jpg != nil {
 		jpgs = [][]byte{b.jpg}
@@ -267,6 +283,7 @@ func (l *Loop) start(ctx context.Context) {
 		u := r.Usage
 		rec.Input, rec.Cached, rec.Output, rec.USD = u.Input+u.CacheWrite, u.CacheRead, u.Output, model.USD(u)
 		l.mu.Lock()
+		l.tokens = rec.Input + rec.Cached + rec.Output
 		if l.spent += rec.USD; l.spent > l.MaxUSD {
 			l.Log.Write(rec)
 			panic(fmt.Sprintf("spent $%.2f, past -maxusd", l.spent))
@@ -286,6 +303,25 @@ func (l *Loop) start(ctx context.Context) {
 			mu.Unlock()
 		}()
 	}()
+}
+
+// keepTicks is how many of the last ticks a rebuilt context keeps.
+const keepTicks = 8
+
+// recap opens a rebuilt context with what the dropped ticks held that still
+// matters: memory, and open tasks with their notes. The lock is held.
+func (l *Loop) recap() []string {
+	r := []string{"context rebuilt: older ticks were dropped"}
+	for _, m := range l.memory {
+		r = append(r, "memory: "+m)
+	}
+	for _, t := range l.tasks {
+		r = append(r, fmt.Sprintf("#%d open: %s", t.ID, t.Text))
+		for _, n := range t.Notes {
+			r = append(r, fmt.Sprintf("#%d note: %s", t.ID, n))
+		}
+	}
+	return r
 }
 
 // runner runs reply lines one at a time, in order.
