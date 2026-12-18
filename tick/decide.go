@@ -43,9 +43,10 @@ func (d *decider) decide(t *Tick) *Send {
 		trigger = true
 	}
 	for _, f := range t.Frames {
-		if area(f.Dirty) >= noiseArea {
+		if d.prev == nil || changed(d.prev.Img, f.Img, f.Dirty) >= noise {
 			d.frame = &f
 		}
+		d.prev = &f
 	}
 	newFrame := d.frame != nil && d.frame != d.sent
 	if !trigger && !(newFrame && len(t.Tasks) > 0 && !t.Acting) && !d.waiting {
@@ -75,7 +76,8 @@ func (d *decider) decide(t *Tick) *Send {
 
 // decider is what decide keeps from tick to tick.
 type decider struct {
-	frame, sent *capture.Frame // the newest frame, and the last one sent
+	frame, sent *capture.Frame // the newest changed frame, and the last one sent
+	prev        *capture.Frame // the newest frame
 	text        []string       // lines not sent yet
 	partial     string         // the newest partial words
 	act         time.Time      // our last action, and the quiet period after it
@@ -88,18 +90,29 @@ const (
 	userQuiet = 500 * time.Millisecond
 	settleGap = 50 * time.Millisecond  // settled: no change for this long
 	settleCap = 300 * time.Millisecond // or this long after our action
-	noiseArea = 40                     // px² of change below which a frame is noise (a caret blink)
+	// noise is the pixels a frame must change to count: fewer is a caret
+	// blink, or the 11x11 px spot in the Neo's menu bar that changes about
+	// 25 px in every frame while it is captured.
+	noise = 40
 )
 
 // actQuiet is the least wait after our own action, by command verb.
 var actQuiet = map[string]time.Duration{"click": 100 * time.Millisecond, "drag": 100 * time.Millisecond, "text": 50 * time.Millisecond, "press": 50 * time.Millisecond}
 
-func area(rs []image.Rectangle) int {
-	a := 0
-	for _, r := range rs {
-		a += r.Dx() * r.Dy()
+// changed counts the pixels in the dirty rects whose color differs.
+func changed(a, b *image.RGBA, dirty []image.Rectangle) int {
+	n := 0
+	for _, r := range dirty {
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			for x := r.Min.X; x < r.Max.X; x++ {
+				i := b.PixOffset(x, y)
+				if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] {
+					n++
+				}
+			}
+		}
 	}
-	return a
+	return n
 }
 
 // verb is a command line's first word.
