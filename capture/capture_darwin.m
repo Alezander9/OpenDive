@@ -47,10 +47,9 @@ const char *od_capture_start(int width, int fps, unsigned int keep) {
 		if (e) { err = strdup(e.description.UTF8String); dispatch_semaphore_signal(done); return; }
 		SCDisplay *d = c.displays[0];
 		for (SCDisplay *x in c.displays) if (x.displayID == CGMainDisplayID()) d = x;
-		NSMutableArray *apps = [NSMutableArray array], *except = [NSMutableArray array];
-		for (SCRunningApplication *app in c.applications) if (app.processID == getpid()) [apps addObject:app];
-		for (SCWindow *w in c.windows) if (keep && w.windowID == keep) [except addObject:w];
-		SCContentFilter *f = [[SCContentFilter alloc] initWithDisplay:d excludingApplications:apps exceptingWindows:except];
+		NSMutableArray *own = [NSMutableArray array];
+		for (SCWindow *w in c.windows) if (w.owningApplication.processID == getpid() && w.windowID != keep) [own addObject:w];
+		SCContentFilter *f = [[SCContentFilter alloc] initWithDisplay:d excludingWindows:own];
 		SCStreamConfiguration *cfg = [SCStreamConfiguration new];
 		cfg.width = width;
 		cfg.height = width * d.height / d.width;

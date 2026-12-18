@@ -104,11 +104,12 @@ var actQuiet = map[string]time.Duration{"click": 100 * time.Millisecond, "drag":
 // changed counts the pixels whose color differs. It looks at the whole frame,
 // not the dirty rects: a frame's rects are relative to the last frame the
 // screen drew, not the last one captured, so a change in a dropped frame (at
-// the frame rate cap, e.g. while the HUD animates) is missing from them. The
-// menu bar is left out: its clock and status icons change on their own.
+// the frame rate cap, e.g. while a spinner animates) is missing from them. The
+// menu bar is left out (4% of the rows covers its last row too): its clock and
+// status icons change on their own.
 func changed(a, b *image.RGBA) int {
 	n := 0
-	for i := b.Stride * (b.Rect.Dy()*3/100 + 1); i < len(b.Pix); i += 4 {
+	for i := b.Stride * (b.Rect.Dy()*4/100 + 1); i < len(b.Pix); i += 4 {
 		if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] {
 			n++
 		}

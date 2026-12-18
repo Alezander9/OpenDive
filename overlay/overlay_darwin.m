@@ -151,7 +151,7 @@ static NSPanel *panel(NSView *v) {
 	NSRect f = NSScreen.screens[0].frame;
 	NSPanel *p = [[NSPanel alloc] initWithContentRect:f styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
 	p.opaque = NO, p.backgroundColor = NSColor.clearColor, p.hasShadow = NO, p.ignoresMouseEvents = YES;
-	p.level = NSScreenSaverWindowLevel;
+	p.level = NSPopUpMenuWindowLevel; // ScreenCaptureKit cannot leave out a window at screen-saver level
 	p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
 		NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
 	v.frame = NSMakeRect(0, 0, f.size.width, f.size.height);
