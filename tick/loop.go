@@ -199,7 +199,7 @@ func (l *Loop) Run(ctx context.Context) {
 			return
 		case <-l.wake:
 		case <-poll.C:
-			if !l.d.waiting {
+			if !l.d.waiting && !l.d.looking {
 				continue
 			}
 		}

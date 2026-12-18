@@ -43,13 +43,15 @@ func (d *decider) decide(t *Tick) *Send {
 		trigger = true
 	}
 	for _, f := range t.Frames {
-		if d.prev == nil || changed(d.prev.Img, f.Img, f.Dirty) >= noise {
+		if d.prev == nil || changed(d.prev.Img, f.Img) >= noise {
 			d.frame = &f
 		}
 		d.prev = &f
 	}
 	newFrame := d.frame != nil && d.frame != d.sent
-	if !trigger && !(newFrame && len(t.Tasks) > 0 && !t.Acting) && !d.waiting {
+	due := newFrame && len(t.Tasks) > 0
+	d.looking = due && t.Acting // nothing may wake the loop when the acting ends: poll
+	if !trigger && !(due && !t.Acting) && !d.waiting {
 		return nil
 	}
 	// Hold while the user is busy, and until the screen settles after our action.
@@ -84,6 +86,7 @@ type decider struct {
 	actQuiet    time.Duration
 	quietUntil  time.Time // no tick before this, after user input
 	waiting     bool      // something is held until the screen settles
+	looking     bool      // a changed screen waits for the acting to end
 }
 
 const (
@@ -99,17 +102,15 @@ const (
 // actQuiet is the least wait after our own action, by command verb.
 var actQuiet = map[string]time.Duration{"click": 100 * time.Millisecond, "drag": 100 * time.Millisecond, "text": 50 * time.Millisecond, "press": 50 * time.Millisecond}
 
-// changed counts the pixels in the dirty rects whose color differs.
-func changed(a, b *image.RGBA, dirty []image.Rectangle) int {
+// changed counts the pixels whose color differs. It looks at the whole frame,
+// not the dirty rects: a frame's rects are relative to the last frame the
+// screen drew, not the last one captured, so a change in a dropped frame (at
+// the frame rate cap, e.g. while the HUD animates) is missing from them.
+func changed(a, b *image.RGBA) int {
 	n := 0
-	for _, r := range dirty {
-		for y := r.Min.Y; y < r.Max.Y; y++ {
-			for x := r.Min.X; x < r.Max.X; x++ {
-				i := b.PixOffset(x, y)
-				if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] {
-					n++
-				}
-			}
+	for i := 0; i < len(b.Pix); i += 4 {
+		if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] {
+			n++
 		}
 	}
 	return n
