@@ -6,16 +6,11 @@ package tray
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
 #cgo LDFLAGS: -framework AppKit -framework Carbon
-#include <stdlib.h>
 void od_tray_run(void);
-void od_tray_state(const char *s);
 */
 import "C"
 
-import (
-	"runtime"
-	"unsafe"
-)
+import "runtime"
 
 func init() { runtime.LockOSThread() } // AppKit runs on the main thread
 
@@ -36,13 +31,6 @@ func Run(m Menu, main func()) {
 	menu = m
 	go main()
 	C.od_tray_run()
-}
-
-// State shows a short state in the menu bar: listening, acting, paused.
-func State(s string) {
-	cs := C.CString(s)
-	defer C.free(unsafe.Pointer(cs))
-	C.od_tray_state(cs)
 }
 
 //export odTyped

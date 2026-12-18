@@ -8,7 +8,6 @@
 @property NSPanel *typing;
 @property NSTextField *field;
 @property NSRunningApplication *prev;
-@property NSString *state;
 @end
 
 static Tray *tray;
@@ -21,7 +20,7 @@ static Tray *tray;
 	odListen(on);
 }
 - (void)show {
-	self.item.button.title = [NSString stringWithFormat:@"OD%@ %@", self.listen.state == NSControlStateValueOn ? @" ●" : @"", self.state ?: @""];
+	self.item.button.title = self.listen.state == NSControlStateValueOn ? @"OD ●" : @"OD";
 }
 - (void)clear { odClear(); }
 - (void)quit { odQuit(); }
@@ -96,9 +95,4 @@ void od_tray_run(void) {
 	RegisterEventHotKey(kVK_Space, controlKey | optionKey, (EventHotKeyID){'ODIV', 1}, GetApplicationEventTarget(), 0, &ref);
 	RegisterEventHotKey(kVK_Return, controlKey | optionKey, (EventHotKeyID){'ODIV', 2}, GetApplicationEventTarget(), 0, &ref);
 	[NSApp run];
-}
-
-void od_tray_state(const char *s) {
-	NSString *t = @(s);
-	dispatch_async(dispatch_get_main_queue(), ^{ tray.state = t; [tray show]; });
 }

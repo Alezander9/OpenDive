@@ -84,10 +84,7 @@ func main() {
 		h := *width * int(sh) / int(sw)
 		m := model.New(provider.OpenAI("", key), *modelName, params, command.Prompt(*width, h))
 		env := &command.Env{Scale: sw / float64(*width), Overlay: ov}
-		loop = tick.New(m, lg, env, func(acting bool) {
-			ov.Thinking(acting)
-			tray.State(map[bool]string{true: "acting"}[acting])
-		}, *maxUSD)
+		loop = tick.New(m, lg, env, ov.Thinking, *maxUSD)
 		input.Watch(loop.User)
 		if err := capture.Start(*width, *fps, ov.InkWindow(), loop.Frame); err != nil {
 			fail(err)
