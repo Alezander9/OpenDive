@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type Color [4]float64 // RGBA, 0-1; zero is unset
@@ -29,6 +30,7 @@ type Shape struct {
 	N      []float64
 	Angles []float64
 	Text   string
+	At     time.Time // when it was drawn: a pen stroke grows from then
 	Style
 }
 
@@ -94,6 +96,7 @@ func (o *Overlay) Draw(s Shape) error {
 	if s.Width == 0 {
 		s.Width = d.Width
 	}
+	s.At = time.Now()
 	if s.ID == "" {
 		o.n++
 		s.ID = fmt.Sprintf("_%d", o.n)

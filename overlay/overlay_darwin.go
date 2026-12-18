@@ -27,13 +27,13 @@ func New() *Overlay {
 func (o *Overlay) InkWindow() uint32 { return uint32(C.od_ink_window()) }
 
 // show hands every shape to the view, one record each, fields split by 0x1f:
-// kind, numbers, angles, color, fill, width, label style, text.
+// kind, numbers, angles, color, fill, width, label style, text, drawn at (Unix s).
 func (o *Overlay) show() {
 	var b strings.Builder
 	nums := func(f []float64) string { return strings.Trim(fmt.Sprint(f), "[]") }
 	for _, s := range o.shapes {
-		fmt.Fprintf(&b, "%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%g\x1f%s\x1f%s\x1e", s.Kind, nums(s.N), nums(s.Angles),
-			nums(s.Color[:]), nums(s.Fill[:]), s.Width, s.Style.Text, s.Text)
+		fmt.Fprintf(&b, "%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%g\x1f%s\x1f%s\x1f%.3f\x1e", s.Kind, nums(s.N), nums(s.Angles),
+			nums(s.Color[:]), nums(s.Fill[:]), s.Width, s.Style.Text, s.Text, float64(s.At.UnixMilli())/1000)
 	}
 	cs := C.CString(b.String())
 	defer C.free(unsafe.Pointer(cs))
