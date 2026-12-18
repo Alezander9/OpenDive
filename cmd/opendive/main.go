@@ -49,6 +49,7 @@ func main() {
 	maxUSD := flag.Float64("maxusd", 5, "stop when the run has spent this much")
 	chatgpt := flag.String("chatgpt", "", "use the ChatGPT plan: a dir with the login's chatgpt.json, instead of a key")
 	listenOn := flag.Bool("listen", false, "start with listening on")
+	words := flag.String("words", "", "comma-separated names and words that speech should expect")
 	flag.Parse()
 
 	key := os.Getenv("OPENAI_API_KEY")
@@ -74,7 +75,7 @@ func main() {
 	var ov *overlay.Overlay
 	tray.Run(tray.Menu{
 		Type:   func(s string) { loop.Instruct("typed", s) },
-		Listen: listen(&loop),
+		Listen: listen(&loop, strings.Split(*words, ",")),
 		Clear:  func() { ov.Clear("") },
 		Quit:   func() { os.Exit(0) },
 	}, func() {
@@ -115,7 +116,7 @@ func main() {
 
 // listen turns speech on and off from the tray, off the main thread: the
 // first start can take a while.
-func listen(loop **tick.Loop) func(bool) {
+func listen(loop **tick.Loop, words []string) func(bool) {
 	var mu sync.Mutex
 	var stop func()
 	return func(on bool) {
@@ -130,7 +131,7 @@ func listen(loop **tick.Loop) func(bool) {
 				return
 			}
 			var err error
-			if stop, err = speech.Listen(func(w speech.Words) {
+			if stop, err = speech.Listen(words, func(w speech.Words) {
 				if w.Final {
 					(*loop).Instruct("heard", w.Text)
 				} else {

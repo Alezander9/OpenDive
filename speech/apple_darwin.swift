@@ -13,7 +13,7 @@ final class Utterance: @unchecked Sendable {
     let started: Task<Void, Error>
     let text: Task<String, Error>
 
-    init(locale: Locale, format: AVAudioFormat) {
+    init(locale: Locale, format: AVAudioFormat, words: [String]) {
         module = DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [], reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [])
         analyzer = SpeechAnalyzer(modules: [module])
         let (stream, cont) = AsyncStream<AnalyzerInput>.makeStream()
@@ -28,6 +28,11 @@ final class Utterance: @unchecked Sendable {
             return finals + volatile
         }
         started = Task {
+            if !words.isEmpty {
+                let c = AnalysisContext()
+                c.contextualStrings[.general] = words
+                try await analyzer.setContext(c)
+            }
             try await analyzer.prepareToAnalyze(in: format)
             try await analyzer.start(inputSequence: stream)
         }
@@ -50,6 +55,7 @@ final class Recognizer: @unchecked Sendable {
     let engine = AVAudioEngine()
     var locale: Locale!
     var format: AVAudioFormat!
+    var words: [String] = [] // contextual strings: names and words to expect
     let lock = NSLock()
     var now: Utterance?
 
@@ -90,7 +96,7 @@ final class Recognizer: @unchecked Sendable {
     // feed gives audio to the utterance, and starts one if there is none.
     func feed(_ b: AVAudioPCMBuffer) {
         lock.withLock {
-            if now == nil { now = Utterance(locale: locale, format: format) }
+            if now == nil { now = Utterance(locale: locale, format: format, words: words) }
             now!.input.yield(AnalyzerInput(buffer: b))
         }
     }
@@ -121,8 +127,9 @@ func wait<T>(_ f: @escaping @Sendable () async -> T) -> T {
 }
 
 @_cdecl("od_speech_start")
-public func odSpeechStart() -> UnsafeMutablePointer<CChar>? {
-    wait { () -> String? in
+public func odSpeechStart(_ w: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    rec.words = String(cString: w).split(separator: "\n").map(String.init)
+    return wait { () -> String? in
         do { try await rec.start(); return nil } catch { return "\(error)" }
     }.map { strdup($0) }
 }
