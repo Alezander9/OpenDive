@@ -22,10 +22,11 @@ var stages = []struct {
 	{"decide", "d", func(t Tick) (float64, float64) { return t.Collect, t.Decide }},
 	{"encode", "e", func(t Tick) (float64, float64) { return t.Decide, t.Encode }},
 	{"send", "s", func(t Tick) (float64, float64) { return t.Encode, t.Sent }},
-	{"first", "f", func(t Tick) (float64, float64) { return t.Sent, t.First }},
+	{"created", "c", func(t Tick) (float64, float64) { return t.Sent, t.Created }},
+	{"first", "f", func(t Tick) (float64, float64) { return max(t.Sent, t.Created), t.First }},
 	{"line", "l", func(t Tick) (float64, float64) { return t.First, first(t).Done }},
 	{"run", "r", func(t Tick) (float64, float64) { return first(t).Done, first(t).Ran }},
-	{"rest", "-", func(t Tick) (float64, float64) { return max(first(t).Ran, t.First, t.Sent), t.End }},
+	{"rest", "-", func(t Tick) (float64, float64) { return max(first(t).Ran, t.First, t.Created, t.Sent), t.End }},
 }
 
 func first(t Tick) Line {

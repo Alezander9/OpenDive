@@ -62,10 +62,11 @@ func (m *Model) Rebuild(keep int) {
 	}
 }
 
-// Reply is how a reply went: when its first text came, and its usage.
+// Reply is how a reply went: when the provider created the response, when its
+// first text came, and its usage.
 type Reply struct {
-	First time.Time
-	Usage statefile.Usage
+	Created, First time.Time
+	Usage          statefile.Usage
 }
 
 // Send adds a tick's images (JPEG) and text, then streams the reply and
@@ -79,6 +80,7 @@ func (m *Model) Send(ctx context.Context, jpegs [][]byte, text string, line func
 	}
 	var r Reply
 	var buf strings.Builder
+	m.req.Created = func() { r.Created = time.Now() }
 	m.req.Delta = func(s string) {
 		if r.First.IsZero() {
 			r.First = time.Now()

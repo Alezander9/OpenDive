@@ -83,8 +83,8 @@ func (l *Log) Frame(jpg []byte) string {
 
 // Tick is the record of a tick that sent a request. Every time is ms since
 // the run start: when the newest frame it sends was captured, when the tick
-// collected its raw data, decided, encoded, sent, got the first reply text,
-// and ended.
+// collected its raw data, decided, encoded, sent, was told the response was
+// created, got the first reply text, and ended.
 type Tick struct {
 	Kind    string   `json:"kind"` // "tick"
 	N       int      `json:"n"`
@@ -95,6 +95,7 @@ type Tick struct {
 	Decide  float64  `json:"decide"`
 	Encode  float64  `json:"encode"`
 	Sent    float64  `json:"sent"`
+	Created float64  `json:"created"`
 	First   float64  `json:"first"`
 	End     float64  `json:"end"`
 	Images  []string `json:"images,omitempty"`

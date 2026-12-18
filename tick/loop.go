@@ -287,7 +287,7 @@ func (l *Loop) start(ctx context.Context) {
 			l.mu.Unlock()
 			l.lines <- line{cmd: s, rec: lr, skip: &skip, done: wg.Done}
 		})
-		rec.End, rec.First = l.Log.Ms(time.Now()), l.Log.Ms(r.First)
+		rec.End, rec.Created, rec.First = l.Log.Ms(time.Now()), l.Log.Ms(r.Created), l.Log.Ms(r.First)
 		if err != nil {
 			rec.Err = err.Error()
 		}
