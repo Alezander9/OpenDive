@@ -110,9 +110,12 @@ func (l *Loop) Typed(s string) { l.Line("typed: " + s) }
 // User reports the user's own mouse or key event. The user wins: the rest of
 // a reply in flight is skipped and holds are released.
 func (l *Loop) User(kind string) {
+	if kind == "move" {
+		return // the user's own pointer moves are neither an instruction nor a reason to stop
+	}
 	l.mu.Lock()
-	acting := l.acting || l.busy > 0
-	if acting && l.skip != nil {
+	acting := (l.acting || l.busy > 0) && l.skip != nil && !*l.skip
+	if acting {
 		*l.skip = true
 	}
 	close(l.cut)

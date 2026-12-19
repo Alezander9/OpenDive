@@ -130,8 +130,10 @@ func listen(loop **tick.Loop, words []string) func(bool) {
 				stop = nil
 			}
 			if !on {
+				fmt.Fprintln(os.Stderr, "opendive: listening off")
 				return
 			}
+			fmt.Fprintln(os.Stderr, "opendive: listening on")
 			var err error
 			if stop, err = speech.Listen(words, func(w speech.Words) { (*loop).Words(w) }); err != nil {
 				fmt.Fprintln(os.Stderr, "opendive:", err)

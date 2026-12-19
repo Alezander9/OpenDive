@@ -69,6 +69,7 @@ func (g *gate) hear(s []int16) (feed []int16, end bool) {
 	speaking := g.vad.IsSpeech()
 	switch {
 	case speaking && !g.speaking:
+		fmt.Fprintln(os.Stderr, "opendive: speech")
 		feed, g.pre = append(g.pre, s...), nil
 	case speaking || g.speaking:
 		feed, end = s, !speaking
