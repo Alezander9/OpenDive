@@ -69,14 +69,21 @@ type Reply struct {
 	Usage          statefile.Usage
 }
 
-// Send adds a tick's images (JPEG) and text, then streams the reply and
-// calls line with each complete line as it arrives.
-func (m *Model) Send(ctx context.Context, jpegs [][]byte, text string, line func(string)) (Reply, error) {
-	for _, j := range jpegs {
-		m.add(statefile.System, "image/jpeg", j)
-	}
-	if text != "" {
-		m.add(statefile.System, "text/plain", []byte(text))
+// Part is a piece of a request's input: text, or a JPEG.
+type Part struct {
+	Text string
+	JPEG []byte
+}
+
+// Send adds the parts in order, then streams the reply and calls line with
+// each complete line as it arrives.
+func (m *Model) Send(ctx context.Context, parts []Part, line func(string)) (Reply, error) {
+	for _, p := range parts {
+		if p.JPEG != nil {
+			m.add(statefile.System, "image/jpeg", p.JPEG)
+		} else {
+			m.add(statefile.System, "text/plain", []byte(p.Text))
+		}
 	}
 	var r Reply
 	var buf strings.Builder

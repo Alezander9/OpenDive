@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mainplane-ai/mainplane/pkg/provider"
 
@@ -45,7 +46,8 @@ func main() {
 	width := flag.Int("width", 512, "frame width in pixels")
 	fps := flag.Int("fps", 30, "most frames a second")
 	keyFile := flag.String("key", "", "file with the OpenAI key (default $OPENAI_API_KEY)")
-	ctxCap := flag.Int("cap", 6000, "rebuild the context past this many tokens")
+	period := flag.Duration("tick", 250*time.Millisecond, "the length of a tick")
+	ctxCap := flag.Int("cap", 32000, "rebuild the context past this many tokens")
 	maxUSD := flag.Float64("maxusd", 5, "stop when the run has spent this much")
 	chatgpt := flag.String("chatgpt", "", "use the ChatGPT plan: a dir with the login's chatgpt.json, instead of a key")
 	listenOn := flag.Bool("listen", false, "start with listening on")
@@ -74,7 +76,7 @@ func main() {
 	var loop *tick.Loop
 	var ov *overlay.Overlay
 	tray.Run(tray.Menu{
-		Type:   func(s string) { loop.Instruct("typed", s) },
+		Type:   func(s string) { loop.Typed(s) },
 		Listen: listen(&loop, strings.Split(*words, ",")),
 		Clear:  func() { ov.Clear("") },
 		Quit:   func() { os.Exit(0) },
@@ -91,10 +93,10 @@ func main() {
 		if *chatgpt != "" {
 			p = provider.ChatGPT("", *chatgpt)
 		}
-		m := model.New(p, *modelName, params, command.Prompt(*width, h))
+		m := model.New(p, *modelName, params, command.Prompt(*width, h, *period))
 		env := &command.Env{Scale: sw / float64(*width), Overlay: ov}
 		loop = tick.New(m, lg, env, ov.Thinking, *maxUSD)
-		loop.Cap = *ctxCap
+		loop.Cap, loop.Period = *ctxCap, *period
 		input.Watch(loop.User)
 		if err := capture.Start(*width, *fps, ov.InkWindow(), loop.Frame); err != nil {
 			fail(err)
@@ -106,7 +108,7 @@ func main() {
 			sc := bufio.NewScanner(os.Stdin)
 			for sc.Scan() {
 				if s := strings.TrimSpace(sc.Text()); s != "" {
-					loop.Instruct("typed", s)
+					loop.Typed(s)
 				}
 			}
 		}()
@@ -131,13 +133,7 @@ func listen(loop **tick.Loop, words []string) func(bool) {
 				return
 			}
 			var err error
-			if stop, err = speech.Listen(words, func(w speech.Words) {
-				if w.Final {
-					(*loop).Instruct("heard", w.Text)
-				} else {
-					(*loop).Words(w)
-				}
-			}); err != nil {
+			if stop, err = speech.Listen(words, func(w speech.Words) { (*loop).Words(w) }); err != nil {
 				fmt.Fprintln(os.Stderr, "opendive:", err)
 			}
 		}()

@@ -81,32 +81,38 @@ func (l *Log) Frame(jpg []byte) string {
 	return name
 }
 
-// Tick is the record of a tick that sent a request. Every time is ms since
-// the run start: when the newest frame it sends was captured, when the tick
-// collected its raw data, decided, encoded, sent, was told the response was
-// created, got the first reply text, and ended.
+// Tick is one recorded period, empty or not. Every time is ms since the run
+// start: the period's start and end, and when it was processed. Images are
+// the frames the model gets, Text its lines.
 type Tick struct {
-	Kind    string   `json:"kind"` // "tick"
-	N       int      `json:"n"`
-	Empty   int      `json:"empty"`  // ticks since the last tick that sent nothing
-	Frames  int      `json:"frames"` // frames captured since the last tick
-	Change  float64  `json:"change"`
-	Collect float64  `json:"collect"`
-	Decide  float64  `json:"decide"`
-	Encode  float64  `json:"encode"`
-	Sent    float64  `json:"sent"`
-	Created float64  `json:"created"`
-	First   float64  `json:"first"`
-	End     float64  `json:"end"`
-	Images  []string `json:"images,omitempty"`
-	Text    string   `json:"text,omitempty"`
-	Steered []string `json:"steered,omitempty"`
-	Lines   []*Line  `json:"lines,omitempty"`
-	Input   int      `json:"input"` // tokens: uncached input, cached, output
-	Cached  int      `json:"cached"`
-	Output  int      `json:"output"`
-	USD     float64  `json:"usd"`
-	Err     string   `json:"err,omitempty"`
+	Kind   string   `json:"kind"` // "tick"
+	N      int      `json:"n"`
+	Start  float64  `json:"start"`
+	End    float64  `json:"end"`
+	Done   float64  `json:"done"`
+	Frames int      `json:"frames"` // captured in the period
+	Images []string `json:"images,omitempty"`
+	Text   string   `json:"text,omitempty"`
+}
+
+// Request is one request: the ticks it carried (by N), when it was sent, when
+// the provider created the response, the first reply text, the end, and its
+// lines.
+type Request struct {
+	Kind    string  `json:"kind"` // "request"
+	N       int     `json:"n"`
+	Ticks   []int   `json:"ticks"`
+	Rebuilt bool    `json:"rebuilt,omitempty"`
+	Sent    float64 `json:"sent"`
+	Created float64 `json:"created"`
+	First   float64 `json:"first"`
+	End     float64 `json:"end"`
+	Lines   []*Line `json:"lines,omitempty"`
+	Input   int     `json:"input"` // tokens: uncached input, cached, output
+	Cached  int     `json:"cached"`
+	Output  int     `json:"output"`
+	USD     float64 `json:"usd"`
+	Err     string  `json:"err,omitempty"`
 }
 
 // Line is one command line of a reply: when it was complete, when it had run.

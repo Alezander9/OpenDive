@@ -1,18 +1,16 @@
-// Package tick is the main loop. Producers (capture, speech, input, the
-// user's typing) add raw data at any time; each tick takes all of it, lets
-// decide choose what to send, encodes that, and sends it as one request, or
-// none. While a reply streams the next tick is built in parallel and goes out
-// the moment the reply ends; only one request is ever in flight. Each
-// complete line of the reply runs at once.
+// Package tick is the live loop: two machines, each as fast as it can. The
+// tick machine records the world in fixed periods and processes each period
+// into what the model gets, which may be nothing. The request machine sends
+// every processed tick that is ready, all in one request, whenever no request
+// is in flight; each command line of the reply runs the moment it is
+// complete. The queue of processed ticks is the handoff between them: a model
+// that takes input while it writes would read the same queue.
 package tick
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"image/jpeg"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,44 +23,13 @@ import (
 	"github.com/Alezander9/OpenDive/speech"
 )
 
-// Tick is all raw data since the last tick.
+// Tick is the raw data of one period.
 type Tick struct {
-	Frames []capture.Frame
-	Words  []speech.Words
-	Events []Event
-	Tasks  []Task // open tasks
-	Acting bool   // a reply streams or its lines run
-	Now    time.Time
-}
-
-// Event is something that happened: typed, heard, user (the user's own mouse
-// or keys), act (we ran a line; Text is its verb), did, error, interrupted,
-// recall. Text is the line the model reads, when it reads one.
-type Event struct {
-	At   time.Time
-	Kind string
-	Text string
-}
-
-// Task is a request of the user's, numbered by the app.
-type Task struct {
-	ID    int
-	Text  string
-	Notes []string
-}
-
-// Send is what decide chose for the model.
-type Send struct {
-	Frame *capture.Frame
-	Text  []string
-}
-
-// built is the next request: what one or more ticks chose, encoded.
-type built struct {
-	jpg                              []byte
-	text                             []string
-	frames                           int // captured since the last request
-	change, collect, decide, encoded time.Time
+	N          int
+	Start, End time.Time
+	Frames     []capture.Frame
+	Words      []speech.Words
+	Lines      []string // for the model as they are: typed, did, error, user input, recall
 }
 
 type Loop struct {
@@ -72,26 +39,31 @@ type Loop struct {
 	State  func(acting bool) // shows whether a reply streams
 	MaxUSD float64           // the run stops when its spend passes this
 	Cap    int               // the context is rebuilt past this many tokens; 0 never
+	Period time.Duration     // the length of a tick
 
-	mu       sync.Mutex
-	raw      Tick
-	wake     chan struct{}
-	changed  chan struct{} // closed at the next frame
-	cut      chan struct{} // closed at the user's next input
-	tasks    []Task        // open
-	ids      int           // tasks made
-	memory   []string
-	said     []string // every text line sent, for recall
-	d        decider
-	n, empty int
-	next     *built
-	inFlight bool
-	skip     *bool // set to skip the rest of the reply in flight
-	lines    chan line
-	busy     int // lines queued or running
-	spent    float64
-	tokens   int    // the context's size at the last reply
-	lastJPG  []byte // the last frame sent
+	mu      sync.Mutex
+	raw     Tick
+	queue   []*Processed // processed, not sent yet
+	wake    chan struct{}
+	changed chan struct{} // closed at the next frame
+	cut     chan struct{} // closed at the user's next input
+	skip    *bool         // set to skip the rest of the reply in flight
+	acting  bool          // a reply streams or its lines run
+	busy    int           // lines queued or running
+	lines   chan line
+	n       int // requests sent
+	spent   float64
+	tokens  int    // the context's size at the last reply
+	lastJPG []byte // the last frame sent
+	memory  []string
+	notes   []note
+	said    []string // every text line sent, for recall
+}
+
+// note is the model's own notes on a task it keeps, for the rebuild recap.
+type note struct {
+	id    string
+	lines []string
 }
 
 type line struct {
@@ -103,74 +75,43 @@ type line struct {
 
 func New(m *model.Model, l *log.Log, env *command.Env, state func(bool), maxUSD float64) *Loop {
 	lp := &Loop{Model: m, Log: l, Env: env, State: state, MaxUSD: maxUSD, wake: make(chan struct{}, 1), changed: make(chan struct{}), cut: make(chan struct{}), lines: make(chan line, 64)}
-	env.Changed = lp.Changed
-	env.Cut = lp.Cut
+	env.Changed = func() <-chan struct{} { lp.mu.Lock(); defer lp.mu.Unlock(); return lp.changed }
+	env.Cut = func() <-chan struct{} { lp.mu.Lock(); defer lp.mu.Unlock(); return lp.cut }
 	env.Memory = lp.memoryVerb
 	return lp
 }
 
-// add changes the raw data under the lock and wakes the loop.
-func (l *Loop) add(f func(t *Tick)) {
-	l.mu.Lock()
-	f(&l.raw)
-	l.mu.Unlock()
-	l.poke()
-}
-
-// poke wakes the loop.
-func (l *Loop) poke() {
-	select {
-	case l.wake <- struct{}{}:
-	default:
-	}
-}
-
 // Frame adds a captured frame.
 func (l *Loop) Frame(f capture.Frame) {
-	l.add(func(t *Tick) { t.Frames = append(t.Frames, f) })
 	l.mu.Lock()
+	l.raw.Frames = append(l.raw.Frames, f)
 	close(l.changed)
 	l.changed = make(chan struct{})
 	l.mu.Unlock()
 }
 
-// Changed is closed at the next frame.
-func (l *Loop) Changed() <-chan struct{} {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.changed
-}
-
-// Cut is closed at the user's next input: it ends a sleep or wait at once.
-func (l *Loop) Cut() <-chan struct{} {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.cut
-}
-
 // Words adds recognized speech.
-func (l *Loop) Words(w speech.Words) { l.add(func(t *Tick) { t.Words = append(t.Words, w) }) }
-
-func (l *Loop) event(kind, text string) {
-	l.add(func(t *Tick) { t.Events = append(t.Events, Event{At: time.Now(), Kind: kind, Text: text}) })
-}
-
-// Instruct opens a task for what the user typed or said.
-func (l *Loop) Instruct(how, text string) {
+func (l *Loop) Words(w speech.Words) {
 	l.mu.Lock()
-	l.ids++
-	id := l.ids
-	l.tasks = append(l.tasks, Task{ID: id, Text: text})
+	l.raw.Words = append(l.raw.Words, w)
 	l.mu.Unlock()
-	l.Log.Event("task", map[string]any{"id": id, "how": how, "text": text})
-	l.event(how, fmt.Sprintf("#%d %s: %s", id, how, text))
 }
+
+// Line adds a line for the model.
+func (l *Loop) Line(s string) {
+	l.mu.Lock()
+	l.raw.Lines = append(l.raw.Lines, s)
+	l.mu.Unlock()
+}
+
+// Typed adds what the user typed.
+func (l *Loop) Typed(s string) { l.Line("typed: " + s) }
 
 // User reports the user's own mouse or key event. The user wins: the rest of
-// a reply in flight is skipped, holds are released, ticks wait a moment.
+// a reply in flight is skipped and holds are released.
 func (l *Loop) User(kind string) {
 	l.mu.Lock()
-	acting := l.inFlight || l.busy > 0
+	acting := l.acting || l.busy > 0
 	if acting && l.skip != nil {
 		*l.skip = true
 	}
@@ -181,155 +122,158 @@ func (l *Loop) User(kind string) {
 	if held {
 		input.ReleaseAll()
 	}
-	l.event("user", kind)
 	if acting || held {
 		l.Log.Event("interrupted", map[string]any{"by": kind})
-		l.event("interrupted", "user input ("+kind+"): the rest of your reply was skipped, all holds released")
+		l.Line("user input (" + kind + "): the rest of your reply was skipped, all holds released")
+	} else {
+		l.Line("user input (" + kind + ")")
 	}
 }
 
-// Run runs ticks until ctx ends.
+// Run runs both machines until ctx ends.
 func (l *Loop) Run(ctx context.Context) {
 	go l.runner()
-	poll := time.NewTicker(33 * time.Millisecond)
-	defer poll.Stop()
-	for {
+	go l.requests(ctx)
+	l.ticks(ctx)
+}
+
+// ticks is the tick machine: on a fixed clock it ends the period being
+// recorded, which starts the next, and processes the ended one.
+func (l *Loop) ticks(ctx context.Context) {
+	c := time.NewTicker(l.Period)
+	defer c.Stop()
+	start, prev := time.Now(), (*Processed)(nil)
+	for n := 1; ; n++ {
 		select {
 		case <-ctx.Done():
 			return
-		case <-l.wake:
-		case <-poll.C:
-			if !l.d.waiting && !l.d.looking {
+		case end := <-c.C:
+			l.mu.Lock()
+			t := l.raw
+			l.raw = Tick{}
+			l.mu.Unlock()
+			t.N, t.Start, t.End, start = n, start, end, end
+			p := process(t, prev)
+			p.Done, prev = time.Now(), p
+			rec := &log.Tick{Kind: "tick", N: n, Start: l.Log.Ms(t.Start), End: l.Log.Ms(t.End), Done: l.Log.Ms(p.Done), Frames: len(t.Frames), Text: strings.Join(p.Text, "\n")}
+			for _, j := range p.JPEGs {
+				rec.Images = append(rec.Images, l.Log.Frame(j))
+			}
+			l.Log.Write(rec)
+			if p.Empty() {
 				continue
 			}
-		}
-		l.mu.Lock()
-		t := l.raw
-		l.raw = Tick{}
-		t.Acting, t.Now = l.inFlight || l.busy > 0, time.Now()
-		t.Tasks = slices.Clone(l.tasks)
-		l.mu.Unlock()
-		collect := t.Now
-		s := l.d.decide(&t)
-		decided := time.Now()
-		if s == nil {
 			l.mu.Lock()
-			l.empty++
+			l.queue = append(l.queue, p)
 			l.mu.Unlock()
-			continue
-		}
-		b := &built{text: s.Text, frames: len(t.Frames), collect: collect, decide: decided}
-		if s.Frame != nil {
-			var buf bytes.Buffer
-			if err := jpeg.Encode(&buf, s.Frame.Img, &jpeg.Options{Quality: 80}); err != nil {
-				panic(err)
-			}
-			b.jpg, b.change = buf.Bytes(), s.Frame.At
-		}
-		b.encoded = time.Now()
-		l.mu.Lock()
-		if n := l.next; n != nil { // merge with what waits: newest frame, all text
-			b.text, b.frames = append(n.text, b.text...), b.frames+n.frames
-			if b.jpg == nil {
-				b.jpg, b.change = n.jpg, n.change
+			select {
+			case l.wake <- struct{}{}:
+			default:
 			}
 		}
-		l.next = b
-		if !l.inFlight {
-			l.start(ctx)
-		}
-		l.mu.Unlock()
 	}
 }
 
-// start sends the built request. The lock is held.
-func (l *Loop) start(ctx context.Context) {
-	b := l.next
-	l.next, l.inFlight = nil, true
-	text := b.text
+// requests is the request machine: whenever ticks are ready, it sends them
+// all in one request and streams the reply.
+func (l *Loop) requests(ctx context.Context) {
+	for {
+		l.mu.Lock()
+		q := l.queue
+		l.queue = nil
+		l.acting = len(q) > 0
+		l.mu.Unlock()
+		if len(q) == 0 {
+			l.State(false)
+			select {
+			case <-ctx.Done():
+				return
+			case <-l.wake:
+			}
+			continue
+		}
+		l.State(true)
+		l.send(ctx, q)
+	}
+}
+
+// send sends ticks as one request: each tick's label and lines, then its
+// frame. It returns when the reply has ended; its lines may still run.
+func (l *Loop) send(ctx context.Context, q []*Processed) {
+	var parts []model.Part
+	rec := &log.Request{Kind: "request"}
 	if l.Cap > 0 && l.tokens > l.Cap {
-		l.Log.Event("rebuild", map[string]any{"tokens": l.tokens})
-		l.Model.Rebuild(keepTicks)
-		l.tokens = 0
-		b.text = append(l.recap(), b.text...)
-		if b.jpg == nil {
-			b.jpg = l.lastJPG
+		l.Model.Rebuild(keepRequests)
+		rec.Rebuilt, l.tokens = true, 0
+		parts = append(parts, model.Part{Text: strings.Join(l.recap(), "\n")})
+		if !slices.ContainsFunc(q, func(p *Processed) bool { return len(p.JPEGs) > 0 }) && l.lastJPG != nil {
+			parts = append(parts, model.Part{JPEG: l.lastJPG})
 		}
 	}
-	if b.jpg != nil {
-		l.lastJPG = b.jpg
+	for _, p := range q {
+		rec.Ticks = append(rec.Ticks, p.N)
+		parts = append(parts, model.Part{Text: strings.Join(append([]string{fmt.Sprintf("tick +%.2fs", p.End.Sub(l.Log.Start).Seconds())}, p.Text...), "\n")})
+		for _, j := range p.JPEGs {
+			parts, l.lastJPG = append(parts, model.Part{JPEG: j}), j
+		}
 	}
 	l.n++
+	rec.N = l.n
 	skip := false
-	l.skip = &skip
-	rec := &log.Tick{Kind: "tick", N: l.n, Empty: l.empty, Frames: b.frames, Change: l.Log.Ms(b.change), Collect: l.Log.Ms(b.collect),
-		Decide: l.Log.Ms(b.decide), Encode: l.Log.Ms(b.encoded), Text: strings.Join(b.text, "\n")}
-	l.empty = 0
-	l.said = append(l.said, text...)
-	var jpgs [][]byte
-	if b.jpg != nil {
-		jpgs = [][]byte{b.jpg}
-		rec.Images = []string{l.Log.Frame(b.jpg)}
+	l.mu.Lock()
+	for _, p := range q {
+		l.said = append(l.said, p.Text...)
 	}
-	l.State(true)
-	go func() {
-		var wg sync.WaitGroup
-		var mu sync.Mutex // rec.Lines grows here while the runner fills in earlier ones
-		rec.Sent = l.Log.Ms(time.Now())
-		r, err := l.Model.Send(ctx, jpgs, rec.Text, func(s string) {
-			mu.Lock()
-			lr := &log.Line{Text: s, Done: l.Log.Ms(time.Now())}
-			rec.Lines = append(rec.Lines, lr)
-			mu.Unlock()
-			wg.Add(1)
-			l.mu.Lock()
-			l.busy++
-			l.mu.Unlock()
-			l.lines <- line{cmd: s, rec: lr, skip: &skip, done: wg.Done}
-		})
-		rec.End, rec.Created, rec.First = l.Log.Ms(time.Now()), l.Log.Ms(r.Created), l.Log.Ms(r.First)
-		if err != nil {
-			rec.Err = err.Error()
-		}
-		u := r.Usage
-		rec.Input, rec.Cached, rec.Output, rec.USD = u.Input+u.CacheWrite, u.CacheRead, u.Output, model.USD(u)
+	l.skip = &skip
+	l.mu.Unlock()
+	var wg sync.WaitGroup
+	var mu sync.Mutex // rec.Lines grows here while the runner fills in earlier ones
+	rec.Sent = l.Log.Ms(time.Now())
+	r, err := l.Model.Send(ctx, parts, func(s string) {
+		mu.Lock()
+		lr := &log.Line{Text: s, Done: l.Log.Ms(time.Now())}
+		rec.Lines = append(rec.Lines, lr)
+		mu.Unlock()
+		wg.Add(1)
 		l.mu.Lock()
-		l.tokens = rec.Input + rec.Cached + rec.Output
-		if l.spent += rec.USD; l.spent > l.MaxUSD {
-			l.Log.Write(rec)
-			panic(fmt.Sprintf("spent $%.2f, past -maxusd", l.spent))
-		}
-		l.inFlight = false
-		if l.next != nil {
-			l.start(ctx)
-		} else {
-			l.State(false)
-		}
+		l.busy++
 		l.mu.Unlock()
-		l.poke()    // frames held while acting
-		go func() { // the record is complete when its lines have run
-			wg.Wait()
-			mu.Lock()
-			l.Log.Write(rec)
-			mu.Unlock()
-		}()
+		l.lines <- line{cmd: s, rec: lr, skip: &skip, done: wg.Done}
+	})
+	rec.End, rec.Created, rec.First = l.Log.Ms(time.Now()), l.Log.Ms(r.Created), l.Log.Ms(r.First)
+	if err != nil {
+		rec.Err = err.Error()
+	}
+	u := r.Usage
+	rec.Input, rec.Cached, rec.Output, rec.USD = u.Input+u.CacheWrite, u.CacheRead, u.Output, model.USD(u)
+	l.tokens = rec.Input + rec.Cached + rec.Output
+	if l.spent += rec.USD; l.spent > l.MaxUSD {
+		l.Log.Write(rec)
+		panic(fmt.Sprintf("spent $%.2f, past -maxusd", l.spent))
+	}
+	go func() { // the record is complete when its lines have run
+		wg.Wait()
+		mu.Lock()
+		l.Log.Write(rec)
+		mu.Unlock()
 	}()
 }
 
-// keepTicks is how many of the last ticks a rebuilt context keeps.
-const keepTicks = 8
+// keepRequests is how many of the last requests a rebuilt context keeps.
+const keepRequests = 8
 
-// recap opens a rebuilt context with what the dropped ticks held that still
-// matters: memory, and open tasks with their notes. The lock is held.
+// recap opens a rebuilt context with what the dropped requests held that
+// still matters: memory, and the notes of the tasks the model keeps.
 func (l *Loop) recap() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	r := []string{"context rebuilt: older ticks were dropped"}
 	for _, m := range l.memory {
 		r = append(r, "memory: "+m)
 	}
-	for _, t := range l.tasks {
-		r = append(r, fmt.Sprintf("#%d open: %s", t.ID, t.Text))
-		for _, n := range t.Notes {
-			r = append(r, fmt.Sprintf("#%d note: %s", t.ID, n))
+	for _, n := range l.notes {
+		for _, s := range n.lines {
+			r = append(r, fmt.Sprintf("note #%s %s", n.id, s))
 		}
 	}
 	return r
@@ -344,26 +288,24 @@ func (l *Loop) runner() {
 		} else if c, perr := command.Parse(ln.cmd); perr != nil {
 			err = perr
 		} else {
-			l.event("act", c.Verb)
 			err = command.Run(c, l.Env)
 		}
 		ln.rec.Ran = l.Log.Ms(time.Now())
 		switch {
 		case err == nil:
-			l.event("did", "did: "+ln.cmd)
+			l.Line("did: " + ln.cmd)
 		case *ln.skip:
 			ln.rec.Err = "skipped"
 		default:
 			ln.rec.Err = err.Error()
-			l.event("error", "error: "+ln.cmd+": "+err.Error())
+			l.Line("error: " + ln.cmd + ": " + err.Error())
 		}
 		if h := input.Held(); len(h) > 0 {
-			l.event("did", "held: "+strings.Join(h, ", "))
+			l.Line("held: " + strings.Join(h, ", "))
 		}
 		l.mu.Lock()
 		l.busy--
 		l.mu.Unlock()
-		l.poke() // frames held while acting
 		ln.done()
 	}
 }
@@ -372,14 +314,8 @@ func (l *Loop) runner() {
 func (l *Loop) memoryVerb(c command.Cmd) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	idText := func() (int, string, error) {
-		id, text, _ := strings.Cut(strings.TrimPrefix(c.Text, "#"), " ")
-		n, err := strconv.Atoi(id)
-		if err != nil || !slices.ContainsFunc(l.tasks, func(t Task) bool { return t.ID == n }) {
-			return 0, "", fmt.Errorf("no open task %q", id)
-		}
-		return n, text, nil
-	}
+	id, text, _ := strings.Cut(strings.TrimPrefix(c.Text, "#"), " ")
+	i := slices.IndexFunc(l.notes, func(n note) bool { return n.id == id })
 	switch c.Verb {
 	case "stop":
 		if l.skip != nil {
@@ -387,20 +323,16 @@ func (l *Loop) memoryVerb(c command.Cmd) error {
 		}
 		go input.ReleaseAll()
 	case "done":
-		id, _, err := idText()
-		if err != nil {
-			return err
+		if i >= 0 {
+			l.notes = slices.Delete(l.notes, i, i+1)
 		}
-		l.tasks = slices.DeleteFunc(l.tasks, func(t Task) bool { return t.ID == id })
 	case "note":
-		id, text, err := idText()
-		if err != nil {
-			return err
+		if i < 0 {
+			l.notes, i = append(l.notes, note{id: id}), len(l.notes)
 		}
-		i := slices.IndexFunc(l.tasks, func(t Task) bool { return t.ID == id })
-		l.tasks[i].Notes = append(l.tasks[i].Notes, text)
-		if n := len(l.tasks[i].Notes); n > 8 {
-			l.tasks[i].Notes = l.tasks[i].Notes[n-8:]
+		l.notes[i].lines = append(l.notes[i].lines, text)
+		if n := len(l.notes[i].lines); n > 8 {
+			l.notes[i].lines = l.notes[i].lines[n-8:]
 		}
 	case "memorize":
 		l.memory = append(l.memory, c.Text)
@@ -411,7 +343,7 @@ func (l *Loop) memoryVerb(c command.Cmd) error {
 				hits = append(hits, s)
 			}
 		}
-		go l.event("recall", "recall "+c.Text+":\n"+strings.Join(hits[max(0, len(hits)-10):], "\n"))
+		go l.Line("recall " + c.Text + ":\n" + strings.Join(hits[max(0, len(hits)-10):], "\n"))
 	}
 	return nil
 }

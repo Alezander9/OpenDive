@@ -16,7 +16,6 @@ import "C"
 
 import (
 	"errors"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -28,15 +27,7 @@ var (
 	started bool
 	g       *gate
 	onWords func(Words)
-	last    string    // the newest partial words
-	held    time.Time // when speech that ended on a correction word stopped; zero if none
 )
-
-// correction matches words that end speech mid-thought ("no, wait"): the
-// utterance stays open for hold more, so the correction joins it.
-var correction = regexp.MustCompile(`(?i)\b(no|wait|actually|sorry|i mean|scratch that|or rather)[.,!?]*$`)
-
-const hold = 700 * time.Millisecond
 
 // Listen starts Apple's SpeechAnalyzer on the mic and calls f for each update
 // until stop: the utterance so far, then final at the end of speech.
@@ -50,7 +41,7 @@ func Listen(words []string, f func(Words)) (stop func(), err error) {
 	}
 	g.vad.Reset()
 	g.pre, g.speaking = nil, false
-	onWords, last, held = f, "", time.Time{}
+	onWords = f
 	w := C.CString(strings.Join(words, "\n"))
 	defer C.free(unsafe.Pointer(w))
 	if e := C.od_speech_start(w); e != nil {
@@ -77,19 +68,8 @@ func odAudio(p *C.short, n C.int) {
 	if len(feed) > 0 {
 		C.od_speech_feed((*C.short)(unsafe.Pointer(&feed[0])), C.int(len(feed)))
 	}
-	at := time.Now().Add(-hang)
-	if g.speaking {
-		held = time.Time{}
-	}
-	if end && correction.MatchString(last) {
-		held, end = at, false
-	}
-	if !held.IsZero() && time.Since(held) > hang+hold {
-		at, end, held = held, true, time.Time{}
-	}
 	if end {
-		last = ""
-		f := onWords
+		at, f := time.Now().Add(-hang), onWords
 		go func() {
 			c := C.od_speech_finalize()
 			defer C.free(unsafe.Pointer(c))
@@ -108,7 +88,6 @@ func odWords(c *C.char) {
 	mu.Lock()
 	defer mu.Unlock()
 	if text := strings.TrimSpace(C.GoString(c)); text != "" && started && g.speaking {
-		last = text
 		onWords(Words{At: time.Now(), Text: text})
 	}
 }
