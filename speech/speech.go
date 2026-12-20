@@ -10,8 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-
-	sherpa "github.com/k2-fsa/sherpa-onnx-go-macos"
 )
 
 // Words is a recognized phrase: partial (replaced by the next) or final.
@@ -30,7 +28,7 @@ const (
 
 // gate is the VAD between the mic and the engine.
 type gate struct {
-	vad      *sherpa.VoiceActivityDetector
+	vad      *vad
 	pre      []int16 // the last audio before speech, fed when speech starts
 	speaking bool
 }
@@ -44,8 +42,8 @@ func newGate() (*gate, error) {
 	if err := download(vadURL, model); err != nil {
 		return nil, err
 	}
-	vad := sherpa.NewVoiceActivityDetector(&sherpa.VadModelConfig{
-		SileroVad:  sherpa.SileroVadModelConfig{Model: model, Threshold: 0.5, MinSilenceDuration: float32(hang.Seconds()), MinSpeechDuration: 0.25, WindowSize: 512, MaxSpeechDuration: 30},
+	vad := newVAD(&vadConfig{
+		SileroVad:  sileroConfig{Model: model, Threshold: 0.5, MinSilenceDuration: float32(hang.Seconds()), MinSpeechDuration: 0.25, WindowSize: 512, MaxSpeechDuration: 30},
 		SampleRate: rate,
 		NumThreads: 1,
 	}, 30)

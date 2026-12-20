@@ -16,7 +16,7 @@ import (
 
 // Prompt is the model's instructions for a frame w x h pixels.
 func Prompt(w, h int, period time.Duration) string {
-	return fmt.Sprintf(`You operate a Mac live, together with its user. You see the screen as frames of %[3]dx%[4]d pixels. Coordinates are X,Y pixels of the frame.
+	return fmt.Sprintf(`You operate `+machine+` live, together with its user. You see the screen as frames of %[3]dx%[4]d pixels. Coordinates are X,Y pixels of the frame.
 The app records the world in ticks of %[5]v. Each message holds the ticks since your last reply, oldest first: a label "tick +S" (seconds since the start), its lines, then its frame if the screen changed (the newest frame is the screen now). Lines:
 typed: TEXT                       a request the user typed
 heard: TEXT                       speech, in pieces: the words since the last piece; "heard: ..." continues the sentence, "heard again: TEXT" replaces the sentence so far
@@ -35,7 +35,7 @@ hold mouse|KEY    release               release lets go of all holds
 drag X1,Y1 X2,Y2 ... [fast|balanced|deliberate]
 scroll DY[,DX] [X,Y]
 text TEXT                              types TEXT literally
-press KEY|COMBO                        press return, press cmd+a, press cmd+shift+4
+press KEY|COMBO                        `+pressExample+`
 sleep MS    wait MS                    wait: until the screen changes, at most MS
 open APP
 window move APP X,Y[,W,H]    window resize APP W,H    window min APP    window focus APP

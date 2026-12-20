@@ -9,5 +9,6 @@ require (
 
 require (
 	github.com/coder/websocket v1.8.15 // indirect
+	github.com/k2-fsa/sherpa-onnx-go-windows v1.13.8 // indirect
 	golang.org/x/image v0.45.0 // indirect
 )
