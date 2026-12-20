@@ -77,7 +77,7 @@ func main() {
 	var ov *overlay.Overlay
 	tray.Run(tray.Menu{
 		Type:   func(s string) { loop.Typed(s) },
-		Listen: listen(&loop, strings.Split(*words, ",")),
+		Listen: listen(&loop, &ov, strings.Split(*words, ",")),
 		Clear:  func() { ov.Clear("") },
 		Quit:   func() { os.Exit(0) },
 	}, func() {
@@ -118,13 +118,14 @@ func main() {
 
 // listen turns speech on and off from the tray, off the main thread: the
 // first start can take a while.
-func listen(loop **tick.Loop, words []string) func(bool) {
+func listen(loop **tick.Loop, ov **overlay.Overlay, words []string) func(bool) {
 	var mu sync.Mutex
 	var stop func()
 	return func(on bool) {
 		go func() {
 			mu.Lock()
 			defer mu.Unlock()
+			(*ov).Listening(on)
 			if stop != nil {
 				stop()
 				stop = nil
@@ -135,7 +136,7 @@ func listen(loop **tick.Loop, words []string) func(bool) {
 			}
 			fmt.Fprintln(os.Stderr, "opendive: listening on")
 			var err error
-			if stop, err = speech.Listen(words, func(w speech.Words) { (*loop).Words(w) }); err != nil {
+			if stop, err = speech.Listen(words, func(w speech.Words) { (*loop).Words(w); (*ov).Heard(w.Text, w.Final) }); err != nil {
 				fmt.Fprintln(os.Stderr, "opendive:", err)
 			}
 		}()

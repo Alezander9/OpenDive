@@ -8,6 +8,7 @@ void od_overlay_init(void);
 unsigned od_ink_window(void);
 void od_ink_set(const char *shapes);
 void od_hud(int what, double x, double y, const char *text);
+void od_goal(const char *text);
 */
 import "C"
 
@@ -43,8 +44,9 @@ func (o *Overlay) show() {
 const (
 	hudIntent = iota
 	hudSay
-	hudStatus
 	hudThinking
+	hudListening
+	hudHeard
 )
 
 func hud(what int, x, y float64, text string) {
@@ -56,11 +58,34 @@ func hud(what int, x, y float64, text string) {
 // Intent shows where the pointer is about to act.
 func (o *Overlay) Intent(x, y float64) { hud(hudIntent, x, y, "") }
 
-// Say shows a caption to the user.
-func (o *Overlay) Say(text string) { hud(hudSay, 0, 0, text) }
+// Say shows a caption to the user, centered under x,y, or at the bottom
+// center when x is negative.
+func (o *Overlay) Say(x, y float64, text string) { hud(hudSay, x, y, text) }
 
-// Status shows the task label.
-func (o *Overlay) Status(text string) { hud(hudStatus, 0, 0, text) }
+// Listening shows whether speech is on.
+func (o *Overlay) Listening(on bool) { hud(hudListening, map[bool]float64{true: 1}[on], 0, "") }
+
+// Heard shows the utterance being heard, live.
+func (o *Overlay) Heard(text string, final bool) {
+	hud(hudHeard, map[bool]float64{true: 1}[final], 0, text)
+}
+
+var goalStop func()
+
+// Goal shows the goal with a stop button that calls stop; "" hides it.
+func (o *Overlay) Goal(text string, stop func()) {
+	goalStop = stop
+	cs := C.CString(text)
+	defer C.free(unsafe.Pointer(cs))
+	C.od_goal(cs)
+}
+
+//export odGoalStop
+func odGoalStop() {
+	if goalStop != nil {
+		go goalStop()
+	}
+}
 
 // Thinking shows or hides the ring drawn while a reply streams.
 func (o *Overlay) Thinking(on bool) { hud(hudThinking, map[bool]float64{true: 1}[on], 0, "") }

@@ -56,14 +56,9 @@ type Loop struct {
 	tokens  int    // the context's size at the last reply
 	lastJPG []byte // the last frame sent
 	memory  []string
-	notes   []note
+	goal    string   // while set, the loop sends whenever it is free
+	notes   []string // the model's notes on the goal, for the rebuild recap
 	said    []string // every text line sent, for recall
-}
-
-// note is the model's own notes on a task it keeps, for the rebuild recap.
-type note struct {
-	id    string
-	lines []string
 }
 
 type line struct {
@@ -158,6 +153,11 @@ func (l *Loop) ticks(ctx context.Context) {
 			t.N, t.Start, t.End, start = n, start, end, end
 			p := process(t, prev)
 			p.Done, prev = time.Now(), p
+			l.mu.Lock()
+			if p.Empty() && l.goal != "" && !l.acting && l.busy == 0 && len(l.queue) == 0 {
+				p.Text = []string{"no changes"} // an open goal keeps the loop going
+			}
+			l.mu.Unlock()
 			rec := &log.Tick{Kind: "tick", N: n, Start: l.Log.Ms(t.Start), End: l.Log.Ms(t.End), Done: l.Log.Ms(p.Done), Frames: len(t.Frames), Text: strings.Join(p.Text, "\n")}
 			for _, j := range p.JPEGs {
 				rec.Images = append(rec.Images, l.Log.Frame(j))
@@ -274,10 +274,11 @@ func (l *Loop) recap() []string {
 	for _, m := range l.memory {
 		r = append(r, "memory: "+m)
 	}
-	for _, n := range l.notes {
-		for _, s := range n.lines {
-			r = append(r, fmt.Sprintf("note #%s %s", n.id, s))
-		}
+	if l.goal != "" {
+		r = append(r, "goal: "+l.goal)
+	}
+	for _, s := range l.notes {
+		r = append(r, "note: "+s)
 	}
 	return r
 }
@@ -313,30 +314,39 @@ func (l *Loop) runner() {
 	}
 }
 
+// stopGoal is the user's stop button: the goal closes, the rest of the
+// reply in flight is skipped and holds are released.
+func (l *Loop) stopGoal() {
+	l.mu.Lock()
+	l.goal, l.notes = "", nil
+	if l.skip != nil {
+		*l.skip = true
+	}
+	l.mu.Unlock()
+	l.Env.Overlay.Goal("", nil)
+	input.ReleaseAll()
+	l.Line("user stopped goal")
+}
+
 // memoryVerb runs the commands that change the loop's own state.
 func (l *Loop) memoryVerb(c command.Cmd) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	id, text, _ := strings.Cut(strings.TrimPrefix(c.Text, "#"), " ")
-	i := slices.IndexFunc(l.notes, func(n note) bool { return n.id == id })
 	switch c.Verb {
 	case "stop":
 		if l.skip != nil {
 			*l.skip = true
 		}
 		go input.ReleaseAll()
+	case "goal":
+		l.goal = c.Text
+		l.Env.Overlay.Goal(c.Text, l.stopGoal)
 	case "done":
-		if i >= 0 {
-			l.notes = slices.Delete(l.notes, i, i+1)
-		}
+		l.goal, l.notes = "", nil
+		l.Env.Overlay.Goal("", nil)
 	case "note":
-		if i < 0 {
-			l.notes, i = append(l.notes, note{id: id}), len(l.notes)
-		}
-		l.notes[i].lines = append(l.notes[i].lines, text)
-		if n := len(l.notes[i].lines); n > 8 {
-			l.notes[i].lines = l.notes[i].lines[n-8:]
-		}
+		l.notes = append(l.notes, c.Text)
+		l.notes = l.notes[max(0, len(l.notes)-8):]
 	case "memorize":
 		l.memory = append(l.memory, c.Text)
 	case "recall":

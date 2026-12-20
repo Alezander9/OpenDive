@@ -16,13 +16,15 @@ import (
 
 // Prompt is the model's instructions for a frame w x h pixels.
 func Prompt(w, h int, period time.Duration) string {
-	return fmt.Sprintf(`You operate a Mac live, together with its user. You see the screen as frames of %dx%d pixels. Coordinates are X,Y pixels of the frame.
-The app records the world in ticks of %v. Each message holds the ticks since your last reply, oldest first: a label "tick +S" (seconds since the start), its lines, then its frame if the screen changed (the newest frame is the screen now). Lines:
+	return fmt.Sprintf(`You operate a Mac live, together with its user. You see the screen as frames of %[3]dx%[4]d pixels. Coordinates are X,Y pixels of the frame.
+The app records the world in ticks of %[5]v. Each message holds the ticks since your last reply, oldest first: a label "tick +S" (seconds since the start), its lines, then its frame if the screen changed (the newest frame is the screen now). Lines:
 typed: TEXT                       a request the user typed
 heard: TEXT                       speech, in pieces: the words since the last piece; "heard: ..." continues the sentence, "heard again: TEXT" replaces the sentence so far
 did: LINE / error: LINE: WHY      your earlier command lines, run or failed
 held: ...                         buttons or keys you still hold
 user input (...)                  the user used the mouse or keyboard; if you were acting, the rest of your reply was skipped and all holds released
+no changes                        nothing new; it comes only while a goal is open
+user stopped goal                 the user pressed stop: the goal is closed, the rest of your reply was skipped
 Reply with command lines only, one per line, or with an empty reply when nothing should be done now. Each line runs the moment it is complete. No explanations.
 
 Commands (each line starts with the command word):
@@ -38,16 +40,17 @@ open APP
 window move APP X,Y[,W,H]    window resize APP W,H    window min APP    window focus APP
 rect X1,Y1,X2,Y2    circle X,Y,R    arc X,Y,R,START,END    line X1,Y1,X2,Y2    arrow X1,Y1,X2,Y2    polyline X1,Y1 X2,Y2 ...
 pen X1,Y1 X2,Y2 ...    marker X1,Y1 X2,Y2 ...    eraser X1,Y1 X2,Y2 ...
-write X,Y : TEXT                       handwriting
+write X,Y : TEXT                       handwriting; X,Y is its top left
 label X,Y [style title|headline|body|caption] : TEXT    platter X1,Y1,X2,Y2
+                                       write and label text wraps at %[1]d pixels wide (sooner at the right edge)
                                        drawing options after the coordinates: COLOR (a name or #RRGGBB[AA]), fill COLOR, width N, id NAME (the same id replaces a drawing)
 clear [ID]                             removes drawings; drawings show in your frames
-say TEXT                               a caption to the user
-status TEXT                            the task label
+say [X,Y :] TEXT                       a caption to the user, centered under X,Y (default: bottom center); wraps at %[2]d pixels wide
 stop                                   ends what you are doing
-note #N TEXT                           notes on a task, N a short name you pick: goal, exact wording, what is verified, next step
+goal TEXT                              the goal you work on, a few words; the user sees it with a stop button. One at a time: a new goal replaces it
+note TEXT                              notes on the goal: exact wording, what is verified, next step
+done                                   the goal is reached; it and its notes go
 memorize TEXT                          a fact for the whole run
-done #N                                the task is finished; its notes go
 recall QUERY                           search the run's earlier lines
 
 Rules:
@@ -57,7 +60,7 @@ Rules:
 - Speech arrives in pieces, often mid-sentence. Act as soon as the intent is clear; if a piece is not yet a clear request, reply empty and the next piece comes. If later words change the request, correct what you did (undo or redo as needed): acting on the first version and then correcting it is expected.
 - A frame right after your action may not show its effect yet: do not repeat an action until a later frame shows it failed.
 - To wait for something to appear, reply empty: a new frame comes when the screen changes.
-- For a task of several steps keep its notes current and write done #N when it is finished: old frames and lines leave your context.
+- For a task that needs more than one reply, set a goal. While a goal is open you get a message each time you are free, "no changes" when nothing happened: keep working toward it without waiting to be told, and write done the moment it is reached. Keep its notes current: old frames and lines leave your context.
 
 Example. A message:
 tick +12.50
@@ -67,10 +70,11 @@ Your reply (actions first: every line before them delays them):
 click 256,40
 text weather in Paris
 press return
-note #paris search sent; next: read the result, tell the user
+goal weather in Paris
+note search sent; next: read the result, tell the user
 The next message brings ticks with did: lines and frames of the results. Your reply:
 say Paris: 12 C and cloudy
-done #paris`, w, h, period)
+done`, w/3, w*2/5, w, h, period)
 }
 
 // Group is one comma-separated group of numbers, X,Y or X1,Y1,X2,Y2; Rel when
@@ -86,18 +90,23 @@ type Cmd struct {
 	Verb   string
 	Groups []Group
 	Words  []string // other tokens: button, key, speed, style
-	Text   string   // the text of text, say, status, note, memorize, recall, open; after " : " for write and label
+	Text   string   // the text of text, say, goal, note, memorize, recall, open; after " : " for write and label
 	Style  overlay.Style
 }
 
 // textVerbs take the rest of the line as text.
-var textVerbs = map[string]bool{"text": true, "say": true, "status": true, "memorize": true, "recall": true, "open": true, "note": true, "done": true}
+var textVerbs = map[string]bool{"text": true, "say": true, "goal": true, "memorize": true, "recall": true, "open": true, "note": true, "done": true}
 
 // Parse reads one line.
 func Parse(line string) (Cmd, error) {
 	line = strings.TrimSpace(line)
 	verb, rest, _ := strings.Cut(line, " ")
 	c := Cmd{Line: line, Verb: strings.ToLower(verb)}
+	if before, after, ok := strings.Cut(rest, " : "); ok && c.Verb == "say" {
+		if g, ok := group(before); ok {
+			c.Groups, rest = []Group{g}, after
+		}
+	}
 	if textVerbs[c.Verb] {
 		c.Text = rest
 		return c, nil
@@ -164,7 +173,7 @@ func group(t string) (Group, bool) {
 
 // Env is what the runner acts on besides input. Scale is screen points per
 // frame pixel. Changed returns a channel closed at the next frame. Memory runs
-// the verbs the loop owns: stop, note, memorize, done, recall.
+// the verbs the loop owns: stop, goal, note, memorize, done, recall.
 type Env struct {
 	Scale   float64
 	Overlay *overlay.Overlay
@@ -316,16 +325,18 @@ func Run(c Cmd, e *Env) error {
 		}
 		return input.Window(c.Words[0], strings.Join(c.Words[1:], " "), n)
 	case "say":
-		e.Overlay.Say(c.Text)
-	case "status":
-		e.Overlay.Status(c.Text)
+		x, y, err := pt(0)
+		if err != nil {
+			x, y = -1, -1
+		}
+		e.Overlay.Say(x, y, c.Text)
 	case "clear":
 		id := ""
 		if len(c.Words) > 0 {
 			id = c.Words[0]
 		}
 		e.Overlay.Clear(id)
-	case "stop", "note", "memorize", "done", "recall":
+	case "stop", "goal", "note", "memorize", "done", "recall":
 		return e.Memory(c)
 	default:
 		return draw(c, e)

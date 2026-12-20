@@ -33,8 +33,12 @@ static NSBezierPath *polyline(NSArray<NSNumber *> *n, double len, BOOL *done, NS
 	return p;
 }
 
-static void text(NSString *t, NSPoint at, NSFont *f, NSColor *c) {
-	[t drawAtPoint:at withAttributes:@{NSFontAttributeName: f, NSForegroundColorAttributeName: c}];
+// text draws t from its top left at, wrapped at a third of the screen's
+// width, or sooner at the screen's right edge.
+static void text(NSString *t, NSPoint at, NSFont *f, NSColor *c, double W) {
+	double w = MAX(120, MIN(W / 3, W - at.x - 16));
+	[t drawWithRect:NSMakeRect(at.x, at.y, w, 1e4) options:NSStringDrawingUsesLineFragmentOrigin
+		attributes:@{NSFontAttributeName: f, NSForegroundColorAttributeName: c}];
 }
 
 // InkView draws the model's shapes: records of kind, numbers, angles, color,
@@ -50,6 +54,7 @@ static const double penSpeed = 800; // points a second
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)r {
 	self.drawing = NO;
+	double W = self.bounds.size.width;
 	for (NSArray<NSString *> *s in self.shapes) {
 		NSString *kind = s[0];
 		NSArray<NSNumber *> *n = nums(s[1]), *ang = nums(s[2]);
@@ -78,13 +83,13 @@ static const double penSpeed = 800; // points a second
 				[p lineToPoint:NSMakePoint(x - l * cos(a + side * 0.45), y - l * sin(a + side * 0.45))];
 			}
 		} else if ([kind isEqual:@"write"]) {
-			text(s[7], NSMakePoint(n[0].doubleValue, n[1].doubleValue), [NSFont fontWithName:@"Bradley Hand Bold" size:26] ?: [NSFont systemFontOfSize:26], stroke);
+			text(s[7], NSMakePoint(n[0].doubleValue, n[1].doubleValue), [NSFont fontWithName:@"Bradley Hand Bold" size:26] ?: [NSFont systemFontOfSize:26], stroke, W);
 			continue;
 		} else if ([kind isEqual:@"label"]) {
 			NSDictionary *sizes = @{@"title": @28, @"headline": @20, @"caption": @12};
 			double size = [sizes[s[6]] doubleValue] ?: 15;
 			NSFont *f = [NSFont systemFontOfSize:size weight:size >= 20 ? NSFontWeightBold : NSFontWeightRegular];
-			text(s[7], NSMakePoint(n[0].doubleValue, n[1].doubleValue), f, stroke);
+			text(s[7], NSMakePoint(n[0].doubleValue, n[1].doubleValue), f, stroke, W);
 			continue;
 		} else if ([kind isEqual:@"pen"]) { // drawn by hand: it grows from its start, the nib at its tip
 			p = polyline(n, (NSDate.date.timeIntervalSince1970 - s[8].doubleValue) * penSpeed, &done, &tip);
@@ -105,19 +110,22 @@ static const double penSpeed = 800; // points a second
 
 // HudView draws what the model is doing; the capture leaves it out.
 @interface HudView : NSView
-@property NSPoint intent;
-@property NSDate *intentAt, *sayAt;
-@property NSString *say, *status;
-@property BOOL thinking;
+@property NSPoint intent, sayAt;
+@property NSDate *intentAt, *saidAt, *heardAt;
+@property NSString *say, *heard;
+@property BOOL thinking, listening, heardFinal, goal;
 @end
 
-static void pill(NSString *t, double cx, double y, double size) {
+// pill draws t on a dark rounded platter centered on cx, wrapped at maxW,
+// kept on screen; its top at y, or its bottom when up.
+static void pill(NSString *t, double cx, double y, double size, double maxW, BOOL up, NSSize screen) {
 	NSDictionary *at = @{NSFontAttributeName: [NSFont systemFontOfSize:size weight:NSFontWeightMedium], NSForegroundColorAttributeName: NSColor.whiteColor};
-	NSSize sz = [t sizeWithAttributes:at];
-	NSRect b = NSMakeRect(cx - sz.width / 2 - 14, y, sz.width + 28, sz.height + 12);
+	NSSize sz = [t boundingRectWithSize:NSMakeSize(maxW, 1e4) options:NSStringDrawingUsesLineFragmentOrigin attributes:at].size;
+	double w = ceil(sz.width) + 28, h = ceil(sz.height) + 12;
+	NSRect b = NSMakeRect(MAX(8, MIN(cx - w / 2, screen.width - w - 8)), MAX(8, MIN(up ? y - h : y, screen.height - h - 8)), w, h);
 	[[NSColor colorWithWhite:0.1 alpha:0.8] setFill];
-	[[NSBezierPath bezierPathWithRoundedRect:b xRadius:b.size.height / 2 yRadius:b.size.height / 2] fill];
-	[t drawAtPoint:NSMakePoint(b.origin.x + 14, y + 6) withAttributes:at];
+	[[NSBezierPath bezierPathWithRoundedRect:b xRadius:MIN(h / 2, 16) yRadius:MIN(h / 2, 16)] fill];
+	[t drawWithRect:NSInsetRect(b, 14, 6) options:NSStringDrawingUsesLineFragmentOrigin attributes:at];
 }
 
 @implementation HudView
@@ -130,8 +138,15 @@ static void pill(NSString *t, double cx, double y, double size) {
 		[[NSColor colorWithSRGBRed:0 green:0.48 blue:1 alpha:0.9] setStroke];
 		[c stroke];
 	}
-	if (self.say.length && -self.sayAt.timeIntervalSinceNow < 8) pill(self.say, W / 2, H - 90, 18);
-	if (self.status.length || self.thinking) pill(self.status.length ? self.status : @"…", W / 2, 34, 13);
+	if (self.say.length && -self.saidAt.timeIntervalSinceNow < 8) {
+		BOOL at = self.sayAt.x >= 0;
+		pill(self.say, at ? self.sayAt.x : W / 2, at ? self.sayAt.y : H - 60, 18, W * 0.4, !at, self.bounds.size);
+	}
+	if (self.listening) { // the words as they are heard, held 3 s after the utterance ends
+		NSString *t = self.heard.length && (!self.heardFinal || -self.heardAt.timeIntervalSinceNow < 3) ? self.heard : @"Listening…";
+		if (t.length > 160) t = [@"…" stringByAppendingString:[t substringFromIndex:t.length - 160]];
+		pill(t, W / 2, self.goal ? 76 : 34, 15, W * 0.4, NO, self.bounds.size);
+	}
 	if (self.thinking) {
 		double a = fmod(NSDate.date.timeIntervalSince1970 * 360, 360);
 		NSBezierPath *ring = [NSBezierPath bezierPath];
@@ -143,9 +158,38 @@ static void pill(NSString *t, double cx, double y, double size) {
 }
 @end
 
-static NSPanel *inkPanel, *hudPanel;
+// GoalView is the open goal with a stop button; a click on it stops the goal.
+@interface GoalView : NSView
+@property NSString *goal;
+@end
+
+extern void odGoalStop(void);
+
+static NSDictionary *goalFont(void) {
+	return @{NSFontAttributeName: [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSForegroundColorAttributeName: NSColor.whiteColor};
+}
+
+@implementation GoalView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
+- (void)mouseDown:(NSEvent *)e { odGoalStop(); }
+- (void)drawRect:(NSRect)r {
+	NSRect b = self.bounds;
+	[[NSColor colorWithWhite:0.1 alpha:0.85] setFill];
+	[[NSBezierPath bezierPathWithRoundedRect:b xRadius:b.size.height / 2 yRadius:b.size.height / 2] fill];
+	[self.goal drawAtPoint:NSMakePoint(16, 8) withAttributes:goalFont()];
+	double cx = b.size.width - 20, cy = b.size.height / 2; // stop: a white disc with a dark square
+	[NSColor.whiteColor setFill];
+	[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 11, cy - 11, 22, 22)] fill];
+	[[NSColor colorWithWhite:0.1 alpha:1] setFill];
+	NSRectFill(NSMakeRect(cx - 4, cy - 4, 8, 8));
+}
+@end
+
+static NSPanel *inkPanel, *hudPanel, *goalPanel;
 static InkView *ink;
 static HudView *hudView;
+static GoalView *goalView;
 
 static NSPanel *panel(NSView *v) {
 	NSRect f = NSScreen.screens[0].frame;
@@ -165,10 +209,14 @@ void od_overlay_init(void) {
 		ink = [InkView new], hudView = [HudView new];
 		inkPanel = panel(ink), hudPanel = panel(hudView);
 		hudPanel.sharingType = NSWindowSharingNone; // the window filter alone lost it after some clicks
+		goalView = [GoalView new], goalPanel = panel(goalView);
+		goalPanel.ignoresMouseEvents = NO, goalPanel.sharingType = NSWindowSharingNone;
+		[goalPanel orderOut:nil];
 		// Redraw the HUD while something on it moves or fades, and the ink while a pen draws.
 		[NSTimer scheduledTimerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *t) {
 			if (hudView.thinking || (hudView.intentAt && -hudView.intentAt.timeIntervalSinceNow < 1.5) ||
-				(hudView.sayAt && -hudView.sayAt.timeIntervalSinceNow < 8.5)) hudView.needsDisplay = YES;
+				(hudView.saidAt && -hudView.saidAt.timeIntervalSinceNow < 8.5) ||
+				(hudView.heardAt && -hudView.heardAt.timeIntervalSinceNow < 3.5)) hudView.needsDisplay = YES;
 			if (ink.drawing) ink.needsDisplay = YES;
 		}];
 	});
@@ -189,10 +237,28 @@ void od_hud(int what, double x, double y, const char *c) {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		switch (what) {
 		case 0: hudView.intent = NSMakePoint(x, y), hudView.intentAt = NSDate.date; break;
-		case 1: hudView.say = t, hudView.sayAt = NSDate.date; break;
-		case 2: hudView.status = t; break;
-		case 3: hudView.thinking = x != 0; break;
+		case 1: hudView.say = t, hudView.sayAt = NSMakePoint(x, y), hudView.saidAt = NSDate.date; break;
+		case 2: hudView.thinking = x != 0; break;
+		case 3: hudView.listening = x != 0, hudView.heard = nil; break;
+		case 4: hudView.heard = t, hudView.heardFinal = x != 0, hudView.heardAt = NSDate.date; break;
 		}
 		hudView.needsDisplay = YES;
+	});
+}
+
+void od_goal(const char *c) {
+	NSString *t = @(c);
+	dispatch_async(dispatch_get_main_queue(), ^{
+		hudView.goal = t.length > 0, hudView.needsDisplay = YES;
+		if (!t.length) {
+			[goalPanel orderOut:nil];
+			return;
+		}
+		goalView.goal = t;
+		NSRect s = NSScreen.screens[0].frame;
+		double w = [t sizeWithAttributes:goalFont()].width + 58, h = 34;
+		[goalPanel setFrame:NSMakeRect(s.origin.x + (s.size.width - w) / 2, NSMaxY(s) - 34 - h, w, h) display:NO];
+		goalView.frame = NSMakeRect(0, 0, w, h), goalView.needsDisplay = YES;
+		[goalPanel orderFrontRegardless];
 	});
 }
