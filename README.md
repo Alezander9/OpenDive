@@ -15,7 +15,7 @@ macOS 26 for now. Needs Go 1.27, Xcode (swiftc), Screen Recording, Accessibility
 go generate ./speech                   # builds the Swift speech shim
 go build ./cmd/opendive
 OPENAI_API_KEY=... ./opendive          # type an instruction in the terminal and press Return
-ctrl+opt+return                        # or type it in a small window
+ctrl+opt+return                        # or type it in the field over the mark (or click the mark)
 ctrl+opt+space                         # listen (or start with -listen)
 ./opendive ticks                       # per-stage timings of the last run
 ```
@@ -24,5 +24,7 @@ Where things are: `tick/loop.go` runs the two machines, `tick/process.go` turns 
 `command/command.go` is the command language, `model/` talks to the model. Every run is logged to `~/.opendive/runs/`.
 
 The two numbers over the mark at the top of the screen are the run's cost so far and the last request's latency (sent to its first command line).
+
+The model sees "context left N of M tokens" (-cap, 32000) in each message. At 0, or when it writes newcontext, the context starts fresh: older ticks drop out, and its memory, tasks and notes are kept. search QUERY finds earlier lines.
 
 MIT license.

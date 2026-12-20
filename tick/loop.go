@@ -29,7 +29,7 @@ type Tick struct {
 	Start, End time.Time
 	Frames     []capture.Frame
 	Words      []speech.Words
-	Lines      []string // for the model as they are: typed, did, error, user input, recall
+	Lines      []string // for the model as they are: typed, did, error, user input, search
 }
 
 type Loop struct {
@@ -58,7 +58,8 @@ type Loop struct {
 	lastJPG []byte  // the last frame sent
 	memory  []string
 	tasks   []task   // open, oldest first; while any is open the loop sends whenever it is free
-	said    []string // every text line sent, for recall
+	said    []string // every text line sent, for search
+	fresh   bool     // the model asked for a fresh context (newcontext)
 }
 
 type line struct {
@@ -205,13 +206,20 @@ func (l *Loop) requests(ctx context.Context) {
 func (l *Loop) send(ctx context.Context, q []*Processed) {
 	var parts []model.Part
 	rec := &log.Request{Kind: "request"}
-	if l.Cap > 0 && l.tokens > l.Cap {
+	l.mu.Lock()
+	fresh := l.fresh
+	l.fresh = false
+	l.mu.Unlock()
+	if l.Cap > 0 && l.tokens > l.Cap || fresh {
 		l.Model.Rebuild(keepRequests)
 		rec.Rebuilt, l.tokens = true, 0
 		parts = append(parts, model.Part{Text: strings.Join(l.recap(), "\n")})
 		if !slices.ContainsFunc(q, func(p *Processed) bool { return len(p.JPEGs) > 0 }) && l.lastJPG != nil {
 			parts = append(parts, model.Part{JPEG: l.lastJPG})
 		}
+	}
+	if l.Cap > 0 {
+		parts = append(parts, model.Part{Text: fmt.Sprintf("context left %d of %d tokens", max(0, l.Cap-l.tokens), l.Cap)})
 	}
 	for _, p := range q {
 		rec.Ticks = append(rec.Ticks, p.N)
@@ -365,14 +373,16 @@ func (l *Loop) memoryVerb(c command.Cmd) error {
 		l.tasks[i].notes = l.tasks[i].notes[max(0, len(l.tasks[i].notes)-8):]
 	case "memorize":
 		l.memory = append(l.memory, c.Text)
-	case "recall":
+	case "newcontext":
+		l.fresh = true
+	case "search":
 		var hits []string
 		for _, s := range l.said {
 			if strings.Contains(strings.ToLower(s), strings.ToLower(c.Text)) {
 				hits = append(hits, s)
 			}
 		}
-		go l.Line("recall " + c.Text + ":\n" + strings.Join(hits[max(0, len(hits)-10):], "\n"))
+		go l.Line("search " + c.Text + ":\n" + strings.Join(hits[max(0, len(hits)-10):], "\n"))
 	}
 	if len(l.tasks) > 0 {
 		l.Env.Overlay.Task(l.tasks[0].title, l.StopTasks) // the oldest open task is the one shown
