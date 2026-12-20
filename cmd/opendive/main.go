@@ -121,7 +121,7 @@ func main() {
 			fail(err)
 		}
 		fmt.Fprintln(os.Stderr, "opendive: logging to", lg.Path)
-		fmt.Fprintln(os.Stderr, "opendive: ctrl+space types, esc esc stops; quit with ctrl+c here, the OD menu in the menu bar, or a right-click on the mark")
+		fmt.Fprintln(os.Stderr, "opendive: ctrl+space types, esc esc stops; quit with ctrl+c here, "+trayMenu+", or a right-click on the mark")
 		h := *width * int(sh) / int(sw)
 		p := provider.OpenAI("", key)
 		if *chatgpt != "" {

@@ -6,6 +6,7 @@ package input
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -247,8 +248,9 @@ func ReleaseAll() {
 }
 
 // Open switches to an app's window when it has one, else starts it: a Start
-// menu shortcut whose name matches, or whatever ShellExecute finds (an exe on
-// the PATH or in App Paths, a URL, ms-settings:).
+// menu shortcut whose name matches, a Store app of that name (Calculator), or
+// whatever ShellExecute finds (an exe on the PATH or in App Paths, a URL,
+// ms-settings:).
 func Open(app string) error {
 	if find(app) != 0 {
 		return Window("focus", app, nil)
@@ -269,12 +271,35 @@ func Open(app string) error {
 		target = lnks[i]
 	} else if i := slices.IndexFunc(lnks, func(p string) bool { return strings.Contains(name(p), a) }); i >= 0 {
 		target = lnks[i]
+	} else if id := startApp(a); id != "" {
+		target = `shell:AppsFolder\` + id
 	}
 	r, _, _ := pShellExecute.Call(0, ptr("open"), ptr(target), 0, 0, 1)
 	if r <= 32 {
 		return fmt.Errorf("cannot open %q (%d)", app, r)
 	}
 	return nil
+}
+
+// startApp is the AppUserModelID of the Start menu app named a (lowercase),
+// else of the first whose name contains a, else "". Store apps have no .lnk.
+func startApp(a string) string {
+	c := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Get-StartApps | % { $_.Name + [char]9 + $_.AppID }")
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	out, _ := c.Output()
+	var apps [][]string
+	for _, l := range strings.Split(string(out), "\n") {
+		if f := strings.SplitN(strings.TrimSpace(l), "\t", 2); len(f) == 2 {
+			apps = append(apps, []string{strings.ToLower(f[0]), f[1]})
+		}
+	}
+	if i := slices.IndexFunc(apps, func(f []string) bool { return f[0] == a }); i >= 0 {
+		return apps[i][1]
+	}
+	if i := slices.IndexFunc(apps, func(f []string) bool { return strings.Contains(f[0], a) }); i >= 0 {
+		return apps[i][1]
+	}
+	return ""
 }
 
 func ptr(s string) uintptr {

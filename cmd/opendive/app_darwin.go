@@ -9,6 +9,9 @@ import (
 	"syscall"
 )
 
+// trayMenu is where the startup line sends the user to quit.
+const trayMenu = "the OD menu in the menu bar"
+
 // relaunch makes an OpenDive.app started from a terminal start again through
 // macOS (open), so that the app, not the terminal, holds its permissions; it
 // returns true then and this process should end. An app that macOS started

@@ -60,7 +60,7 @@ func sh(c Cmd, e *Env) error {
 			status = "stopped by the user"
 		}
 		cancel()
-		o := clip(strings.TrimRight(strings.ToValidUTF8(out.String(), "?"), "\n"))
+		o := clip(strings.TrimRight(strings.ReplaceAll(strings.ToValidUTF8(out.String(), "?"), "\r\n", "\n"), "\n"))
 		r := "sh " + status + ": " + name
 		if o != "" {
 			r += "\n" + o
