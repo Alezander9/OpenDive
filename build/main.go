@@ -51,9 +51,7 @@ func main() {
 		ident = local
 		ensureLocal()
 	}
-	libs, _ = filepath.Glob(filepath.Join(c, "Frameworks", "*.dylib"))
-	run("codesign", append([]string{"--force", "--sign", ident}, libs...)...)
-	run("codesign", "--force", "--sign", ident, "--identifier", id, tmp)
+	run("codesign", "--force", "--deep", "--sign", ident, tmp) // one run: one keychain prompt at most
 	must(os.RemoveAll(app))
 	must(os.Rename(tmp, app))
 	fmt.Println("built", app, "signed by", ident, "\nstart it: open", app)
