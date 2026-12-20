@@ -45,7 +45,8 @@ void od_size(double *w, double *h) {
 }
 
 static CGEventRef tapped(CGEventTapProxy p, CGEventType type, CGEventRef e, void *ctx) {
-	if (type <= kCGEventScrollWheel && CGEventGetIntegerValueField(e, kCGEventSourceUserData) != mark) odUser(type);
+	if (type == kCGEventKeyDown && CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode) == 53) type = 53; // escape
+	if ((type <= kCGEventScrollWheel || type == 53) && CGEventGetIntegerValueField(e, kCGEventSourceUserData) != mark) odUser(type);
 	return e;
 }
 

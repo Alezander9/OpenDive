@@ -17,8 +17,8 @@ import "runtime"
 func init() { runtime.LockOSThread() } // AppKit runs on the main thread
 
 // Menu is what the user can do from the tray and the hotkeys:
-// ctrl+opt+space toggles listening, ctrl+opt+return opens the typing field,
-// whose stop button calls Stop.
+// ctrl+opt+space toggles listening (cmd+d in the field too), ctrl+space or
+// ctrl+opt+return opens the typing field, whose stop button calls Stop.
 type Menu struct {
 	Type   func(text string)
 	Stop   func()

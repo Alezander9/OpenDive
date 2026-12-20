@@ -57,9 +57,10 @@ type Loop struct {
 	latency float64 // ms from sending the last request with command lines to its first line
 	lastJPG []byte  // the last frame sent
 	memory  []string
-	tasks   []task   // open, oldest first; while any is open the loop sends whenever it is free
-	said    []string // every text line sent, for search
-	fresh   bool     // the model asked for a fresh context (newcontext)
+	tasks   []task    // open, oldest first; while any is open the loop sends whenever it is free
+	said    []string  // every text line sent, for search
+	fresh   bool      // the model asked for a fresh context (newcontext)
+	escAt   time.Time // the user's last escape
 }
 
 type line struct {
@@ -110,6 +111,15 @@ func (l *Loop) User(kind string) {
 		return // the user's own pointer moves are neither an instruction nor a reason to stop
 	}
 	l.mu.Lock()
+	if kind == "escape" { // escape twice within a second is the stop button, as in Skydive
+		twice := time.Since(l.escAt) < time.Second
+		l.escAt, kind = time.Now(), "key"
+		if twice {
+			l.mu.Unlock()
+			l.StopTasks()
+			return
+		}
+	}
 	acting := (l.acting || l.busy > 0) && l.skip != nil && !*l.skip
 	if acting {
 		*l.skip = true

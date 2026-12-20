@@ -190,7 +190,7 @@ func ReleaseAll() {
 var onUser func(kind string)
 
 // Watch calls f, from its own thread, for each mouse or key event the user
-// makes; our own events are not reported. kind is click, move, key or scroll.
+// makes; our own events are not reported. kind is click, move, key, escape or scroll.
 func Watch(f func(kind string)) {
 	onUser = f
 	C.od_watch()
@@ -209,5 +209,7 @@ func odUser(t C.int) {
 		onUser("key")
 	case 22:
 		onUser("scroll")
+	case 53:
+		onUser("escape")
 	}
 }

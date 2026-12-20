@@ -15,13 +15,16 @@ macOS 26 for now. Needs Go 1.27, Xcode (swiftc), Screen Recording, Accessibility
 go generate ./speech                   # builds the Swift speech shim
 go build ./cmd/opendive
 OPENAI_API_KEY=... ./opendive          # type an instruction in the terminal and press Return
-ctrl+opt+return                        # or type it in the field over the mark (or click the mark)
-ctrl+opt+space                         # listen (or start with -listen)
+ctrl+space                             # or type it in the field over the mark (or click the mark, or ctrl+opt+return)
+ctrl+opt+space                         # listen (or start with -listen); cmd+d in the field, or its mic button
+escape escape                          # within a second: stop all tasks (or the stop button)
 ./opendive ticks                       # per-stage timings of the last run
 ```
 
 Where things are: `tick/loop.go` runs the two machines, `tick/process.go` turns each period into what the model gets,
 `command/command.go` is the command language, `model/` talks to the model. Every run is logged to `~/.opendive/runs/`.
+
+The shortcuts follow Skydive. Control+Space is also the macOS input source switch (System Settings > Keyboard > Keyboard Shortcuts > Input Sources) and Skydive's own launcher: whichever takes it first wins, so use ctrl+opt+return then.
 
 The two numbers over the mark at the top of the screen are the run's cost so far and the last request's latency (sent to its first command line).
 

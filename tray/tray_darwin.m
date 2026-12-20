@@ -2,11 +2,20 @@
 #import <Carbon/Carbon.h>
 #include "_cgo_export.h"
 
+static void odToggleListen(void);
+
 // FieldPanel can take the keyboard, though it has no title bar.
 @interface FieldPanel : NSPanel
 @end
 @implementation FieldPanel
 - (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)performKeyEquivalent:(NSEvent *)e { // cmd+d: voice on or off, as in Skydive
+	if ((e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask) == NSEventModifierFlagCommand && [e.charactersIgnoringModifiers isEqual:@"d"]) {
+		odToggleListen();
+		return YES;
+	}
+	return [super performKeyEquivalent:e];
+}
 @end
 
 // StopView is the round stop button at the field's right end: it stops all tasks.
@@ -117,6 +126,8 @@ static NSMenuItem *add(NSMenu *m, NSString *title, SEL sel) {
 	return i;
 }
 
+static void odToggleListen(void) { [tray toggleListen]; }
+
 void od_tray_toggle_listen(void) {
 	dispatch_async(dispatch_get_main_queue(), ^{ [tray toggleListen]; });
 }
@@ -131,7 +142,7 @@ void od_tray_run(void) {
 	tray = [Tray new];
 	tray.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
 	NSMenu *m = [NSMenu new];
-	add(m, @"Type an instruction  (ctrl+opt+return)", @selector(openTyping));
+	add(m, @"Type an instruction  (ctrl+space or ctrl+opt+return)", @selector(openTyping));
 	tray.listen = add(m, @"Listening  (ctrl+opt+space)", @selector(toggleListen));
 	add(m, @"Clear drawings", @selector(clear));
 	[m addItem:NSMenuItem.separatorItem];
@@ -144,5 +155,7 @@ void od_tray_run(void) {
 	EventHotKeyRef ref;
 	RegisterEventHotKey(kVK_Space, controlKey | optionKey, (EventHotKeyID){'ODIV', 1}, GetApplicationEventTarget(), 0, &ref);
 	RegisterEventHotKey(kVK_Return, controlKey | optionKey, (EventHotKeyID){'ODIV', 2}, GetApplicationEventTarget(), 0, &ref);
+	if (RegisterEventHotKey(kVK_Space, controlKey, (EventHotKeyID){'ODIV', 3}, GetApplicationEventTarget(), 0, &ref))
+		fprintf(stderr, "opendive: ctrl+space is taken (Skydive?); use ctrl+opt+return\n");
 	[NSApp run];
 }
