@@ -337,7 +337,7 @@ func popMenu() {
 	pAppendMenu.Call(m, 0, 3, wstr("Clear drawings"))
 	pAppendMenu.Call(m, 0, 4, wstr("Stop all tasks  (esc esc)"))
 	pAppendMenu.Call(m, 0x800, 0, 0) // separator
-	pAppendMenu.Call(m, 0, 5, wstr("Quit OpenDive  (or ctrl+c in its console)"))
+	pAppendMenu.Call(m, 0, 5, wstr("Quit OpenDive"))
 	var pt [2]int32
 	pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	input.Foreground(t.hwnd)                                                                      // else the menu does not close on a click elsewhere

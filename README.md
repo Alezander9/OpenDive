@@ -9,7 +9,7 @@ request machine: whenever no request is in flight: send all ready processed tick
                  -> each streamed line of the reply runs at once
 ```
 
-macOS 26 for now. Needs Go 1.27, Xcode (swiftc) and an OpenAI key.
+macOS 26 and Windows 11. Needs Go 1.27, Xcode (swiftc) on the Mac or MinGW-w64 gcc (for cgo) on Windows, and an OpenAI key.
 
 ```
 go run ./build                         # makes ~/Applications/OpenDive.app and signs it (see below)
@@ -29,6 +29,17 @@ macOS gives permissions to the app that started a process: OpenDive.app holds Sc
 go generate ./speech && go build ./cmd/opendive && ./opendive -listen    # type an instruction in the terminal and press Return
 ./opendive ticks                       # per-stage timings of the last run
 ```
+
+On Windows:
+
+```
+go run ./build                         # makes %LOCALAPPDATA%\OpenDive (OpenDive.exe, no console, and the speech DLLs) and an OpenDive Start menu entry
+Get-Content FILE | & "$env:LOCALAPPDATA\OpenDive\OpenDive.exe" setkey   # puts the OpenAI key in the Credential Manager
+OpenDive                               # from the Start menu; it logs to ~/.opendive/opendive.log; the OD icon (in the notification area overflow) has the menu
+ctrl+space, ctrl+alt+space, esc esc    # as on the Mac; ctrl+d in the field toggles listening
+```
+
+It needs no permissions (only the Windows microphone privacy switch). Speech is NVIDIA Nemotron Speech Streaming 0.6B in sherpa-onnx, downloaded on the first listen (463 MB). sh runs Windows PowerShell. For development, `go build ./cmd/opendive` makes a console binary; copy the sherpa-onnx DLLs (lib/x86_64-pc-windows-gnu of the sherpa-onnx-go-windows module) beside it.
 
 `~/.opendive/config` holds flag defaults, one per line (`listen true`, `maxusd 3`), and can hold `openai_key KEY`.
 

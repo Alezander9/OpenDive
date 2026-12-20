@@ -173,13 +173,18 @@ func Button(b int, down bool, clicks int) {
 }
 
 // Scroll scrolls by dy, dx points at the pointer (positive dy up, positive dx
-// left, as on a Mac); 100 points is one wheel notch.
+// left, as on a Mac); 100 points is one wheel notch. It sends one event per
+// notch: Chromium moves at most about 5 notches for one event.
 func Scroll(dy, dx int) {
-	if dy != 0 {
-		mouse(0, 0, uint32(int32(dy*120/100)), 0x0800) // WHEEL
-	}
-	if dx != 0 {
-		mouse(0, 0, uint32(int32(-dx*120/100)), 0x1000) // HWHEEL
+	wheel(dy*120/100, 0x0800)  // WHEEL
+	wheel(-dx*120/100, 0x1000) // HWHEEL
+}
+
+func wheel(d int, flag uint32) {
+	for d != 0 {
+		n := max(-120, min(120, d))
+		mouse(0, 0, uint32(int32(n)), flag)
+		d -= n
 	}
 }
 
