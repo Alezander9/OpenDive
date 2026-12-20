@@ -28,6 +28,7 @@
 @property NSMenuItem *listen;
 @property NSPanel *typing;
 @property NSTextField *field;
+@property NSButton *mic;
 @property NSRunningApplication *prev;
 @end
 
@@ -41,7 +42,9 @@ static Tray *tray;
 	odListen(on);
 }
 - (void)show {
-	self.item.button.title = self.listen.state == NSControlStateValueOn ? @"OD ●" : @"OD";
+	BOOL on = self.listen.state == NSControlStateValueOn;
+	self.item.button.title = on ? @"OD ●" : @"OD";
+	self.mic.image = [NSImage imageWithSystemSymbolName:on ? @"waveform" : @"mic.slash" accessibilityDescription:on ? @"Mute" : @"Listen"];
 }
 - (void)clear { odClear(); }
 - (void)quit { odQuit(); }
@@ -61,13 +64,17 @@ static Tray *tray;
 		self.typing.delegate = self;
 		NSView *bg = self.typing.contentView;
 		bg.wantsLayer = YES, bg.layer.backgroundColor = NSColor.whiteColor.CGColor, bg.layer.cornerRadius = h / 2;
-		self.field = [[NSTextField alloc] initWithFrame:NSMakeRect(16, 9, w - 56, 18)];
+		self.field = [[NSTextField alloc] initWithFrame:NSMakeRect(16, 9, w - 84, 18)];
 		self.field.bordered = NO, self.field.drawsBackground = NO, self.field.focusRingType = NSFocusRingTypeNone;
 		self.field.font = [NSFont systemFontOfSize:13];
 		self.field.usesSingleLineMode = YES, self.field.cell.wraps = NO, self.field.cell.scrollable = YES;
 		self.field.placeholderString = @"Talk or type";
 		self.field.delegate = self;
 		[bg addSubview:self.field];
+		self.mic = [NSButton buttonWithImage:[NSImage new] target:self action:@selector(toggleListen)]; // mute: type in a noisy place
+		self.mic.bordered = NO, self.mic.contentTintColor = [NSColor colorWithWhite:0.35 alpha:1], self.mic.frame = NSMakeRect(w - 62, 8, 24, 20);
+		[bg addSubview:self.mic];
+		[self show];
 		[bg addSubview:[[StopView alloc] initWithFrame:NSMakeRect(w - 32, 6, 24, 24)]];
 	}
 	NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
