@@ -5,11 +5,12 @@ package tray
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework AppKit -framework Carbon -framework ApplicationServices
+#cgo LDFLAGS: -framework AppKit -framework Carbon -framework ApplicationServices -framework AVFoundation
 void od_tray_run(void);
 void od_tray_toggle_listen(void);
 void od_tray_open_typing(void);
 void od_tray_menu(void);
+int od_grants(void);
 */
 import "C"
 
@@ -43,6 +44,10 @@ func ToggleListen() { C.od_tray_toggle_listen() }
 
 // OpenTyping opens the typing field, as ctrl+opt+return does.
 func OpenTyping() { C.od_tray_open_typing() }
+
+// Grants checks the permissions OpenDive needs and shows what is missing. It
+// is false when OpenDive cannot run without them.
+func Grants() bool { return C.od_grants() != 0 }
 
 // PopMenu shows the tray's menu at the pointer.
 func PopMenu() { C.od_tray_menu() }
