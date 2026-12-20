@@ -363,6 +363,9 @@ func ToggleListen() { pPostMessage.Call(t.hwnd, msgListen, 0, 0) }
 // OpenTyping opens the typing field, as ctrl+space does.
 func OpenTyping() { pPostMessage.Call(t.hwnd, msgTyping, 0, 0) }
 
+// Grants is true: Windows needs no permission grants for capture and input.
+func Grants() bool { return true }
+
 // PopMenu shows the tray's menu at the pointer.
 func PopMenu() { pPostMessage.Call(t.hwnd, msgMenu, 0, 0) }
 
