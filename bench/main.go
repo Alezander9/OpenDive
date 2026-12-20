@@ -28,8 +28,8 @@ import (
 
 var fixture = flag.String("fixture", "http://127.0.0.1:8765", "the fixture server")
 
-var voice = flag.Bool("voice", false, "say each instruction into -sayto (opendive needs -listen, with that device as the default input)")
-var sayto = flag.String("sayto", "BlackHole 2ch", "the audio device say plays to: a loopback, never the speakers")
+var voice = flag.Bool("voice", false, "speak each instruction into -sayto (opendive needs -listen, with that device as the default input)")
+var sayto = flag.String("sayto", loopback, "the audio device speech plays to: a loopback, never the speakers")
 
 var fruit = strings.Fields("Apple Banana Cherry Grape Kiwi Lemon Mango Melon Orange Peach Pear Plum")
 
@@ -108,7 +108,7 @@ func trial(task string, in io.Writer) (float64, bool) {
 	time.Sleep(1200 * time.Millisecond)
 	sent := now()
 	if *voice {
-		check(exec.Command("say", "-a", *sayto, strings.Join(say, " ")).Run())
+		check(speak(*sayto, strings.Join(say, " ")))
 		sent = now()
 	} else {
 		fmt.Fprintln(in, say[0])
