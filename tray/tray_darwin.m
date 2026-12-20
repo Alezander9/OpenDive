@@ -64,6 +64,7 @@ static Tray *tray;
 		self.field = [[NSTextField alloc] initWithFrame:NSMakeRect(16, 9, w - 56, 18)];
 		self.field.bordered = NO, self.field.drawsBackground = NO, self.field.focusRingType = NSFocusRingTypeNone;
 		self.field.font = [NSFont systemFontOfSize:13];
+		self.field.usesSingleLineMode = YES, self.field.cell.wraps = NO, self.field.cell.scrollable = YES;
 		self.field.placeholderString = @"Talk or type";
 		self.field.delegate = self;
 		[bg addSubview:self.field];
