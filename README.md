@@ -21,7 +21,7 @@ escape escape                          # within a second: stop all tasks (or the
                                        # quit: Quit in the OD menu bar item, or right-click the mark
 ```
 
-The app signs with "OpenDive Local", a self-signed certificate that the first build makes in the login keychain (no Apple account). macOS then asks once for the login password so that codesign may use it: click Always Allow. The identity stays the same, so the permissions survive rebuilds. OPENDIVE_SIGN_IDENTITY signs with another identity.
+The app signs with "OpenDive Local", a self-signed certificate that the first build makes in the login keychain (no Apple account). That build asks once, in the terminal, for the login password, so that codesign may use the key without a dialog. The identity stays the same, so the permissions survive rebuilds. OPENDIVE_SIGN_IDENTITY signs with another identity.
 
 macOS gives permissions to the app that started a process: OpenDive.app holds Screen Recording, Accessibility, Microphone, and Automation for the apps its scripts control. Started from a terminal, the app starts itself again through macOS and logs to `~/.opendive/opendive.log`. For development, a bare binary runs in the terminal with the terminal's permissions (quit with ctrl+c):
 

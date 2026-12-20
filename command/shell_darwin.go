@@ -30,11 +30,20 @@ var denials = []struct{ out, setting string }{
 	{"Operation not permitted", "Files and Folders or Full Disk Access"},
 }
 
+// holder names the app that holds the permissions: OpenDive.app, or the
+// terminal a bare opendive binary runs in.
+var holder = func() string {
+	if exe, _ := os.Executable(); strings.Contains(exe, ".app/Contents/MacOS/") {
+		return "OpenDive"
+	}
+	return "the terminal app that runs opendive"
+}()
+
 // denied is one line for the model when the output shows a refused permission.
 func denied(out string) string {
 	for _, d := range denials {
 		if strings.Contains(out, d.out) {
-			return "macOS denied " + d.setting + " to OpenDive and will not ask again: do not retry; ask the user to allow it in System Settings > Privacy & Security > " + d.setting
+			return "macOS denied " + d.setting + " to " + holder + " and will not ask again: do not retry; ask the user to allow it for " + holder + " in System Settings > Privacy & Security > " + d.setting
 		}
 	}
 	return ""

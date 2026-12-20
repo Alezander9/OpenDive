@@ -51,7 +51,7 @@ func main() {
 		ident = local
 		ensureLocal()
 	}
-	run("codesign", "--force", "--deep", "--sign", ident, tmp) // one run: one keychain prompt at most
+	run("codesign", "--force", "--deep", "--sign", ident, tmp) // one run: one keychain prompt at most (none once the partition list is set)
 	must(os.RemoveAll(app))
 	must(os.Rename(tmp, app))
 	fmt.Println("built", app, "signed by", ident, "\nstart it: open", app)
@@ -72,7 +72,8 @@ func ensureLocal() {
 		"-keyout", p("key.pem"), "-out", p("cert.pem"))
 	run("/usr/bin/openssl", "pkcs12", "-export", "-inkey", p("key.pem"), "-in", p("cert.pem"), "-name", local, "-passout", "pass:opendive", "-out", p("id.p12"))
 	run("security", "import", p("id.p12"), "-P", "opendive", "-T", "/usr/bin/codesign")
-	fmt.Println("made the code signing certificate", local, "in the login keychain.\nmacOS now asks once for your login password so that codesign may use its key: type it and click Always Allow.")
+	fmt.Println("made the code signing certificate", local, "in the login keychain.\nType your login password once below, so that codesign may use its key without asking again.")
+	run("security", "set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-t", "private", "-l", local) // asks the password on the terminal
 }
 
 const plist = `<?xml version="1.0" encoding="UTF-8"?>
@@ -100,7 +101,7 @@ const plist = `<?xml version="1.0" encoding="UTF-8"?>
 
 func run(name string, args ...string) {
 	c := exec.Command(name, args...)
-	c.Stdout, c.Stderr = os.Stdout, os.Stderr
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := c.Run(); err != nil {
 		fail(name + " " + strings.Join(args[:min(len(args), 3)], " ") + ": " + err.Error())
 	}
