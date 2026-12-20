@@ -116,10 +116,10 @@ static const double penSpeed = 800; // points a second
 @property BOOL thinking, listening, heardFinal, goal;
 @end
 
-// pill draws t on a dark rounded platter centered on cx, wrapped at maxW,
-// kept on screen; its top at y, or its bottom when up.
-static void pill(NSString *t, double cx, double y, double size, double maxW, BOOL up, NSSize screen) {
-	NSDictionary *at = @{NSFontAttributeName: [NSFont systemFontOfSize:size weight:NSFontWeightMedium], NSForegroundColorAttributeName: NSColor.whiteColor};
+// pill draws t in font f and color c on a dark rounded platter centered on
+// cx, wrapped at maxW, kept on screen; its top at y, or its bottom when up.
+static void pill(NSString *t, NSFont *f, NSColor *c, double cx, double y, double maxW, BOOL up, NSSize screen) {
+	NSDictionary *at = @{NSFontAttributeName: f, NSForegroundColorAttributeName: c};
 	NSSize sz = [t boundingRectWithSize:NSMakeSize(maxW, 1e4) options:NSStringDrawingUsesLineFragmentOrigin attributes:at].size;
 	double w = ceil(sz.width) + 28, h = ceil(sz.height) + 12;
 	NSRect b = NSMakeRect(MAX(8, MIN(cx - w / 2, screen.width - w - 8)), MAX(8, MIN(up ? y - h : y, screen.height - h - 8)), w, h);
@@ -140,12 +140,12 @@ static void pill(NSString *t, double cx, double y, double size, double maxW, BOO
 	}
 	if (self.say.length && -self.saidAt.timeIntervalSinceNow < 8) {
 		BOOL at = self.sayAt.x >= 0;
-		pill(self.say, at ? self.sayAt.x : W / 2, at ? self.sayAt.y : H - 60, 18, W * 0.4, !at, self.bounds.size);
+		pill(self.say, [NSFont systemFontOfSize:18 weight:NSFontWeightMedium], NSColor.whiteColor, at ? self.sayAt.x : W / 2, at ? self.sayAt.y : H - 60, W * 0.4, !at, self.bounds.size);
 	}
-	if (self.listening) { // the words as they are heard, held 3 s after the utterance ends
+	if (self.listening) { // the user's words as they are heard, held 3 s after the utterance ends: small and gray, unlike the model's captions
 		NSString *t = self.heard.length && (!self.heardFinal || -self.heardAt.timeIntervalSinceNow < 3) ? self.heard : @"Listening…";
 		if (t.length > 160) t = [@"…" stringByAppendingString:[t substringFromIndex:t.length - 160]];
-		pill(t, W / 2, self.goal ? 76 : 34, 15, W * 0.4, NO, self.bounds.size);
+		pill(t, [NSFont systemFontOfSize:12], [NSColor colorWithWhite:0.75 alpha:1], W / 2, self.goal ? 76 : 34, W * 0.3, NO, self.bounds.size);
 	}
 	if (self.thinking) {
 		double a = fmod(NSDate.date.timeIntervalSince1970 * 360, 360);
