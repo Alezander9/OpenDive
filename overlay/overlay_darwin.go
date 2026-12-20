@@ -101,15 +101,16 @@ func odTaskStop() {
 	}
 }
 
-var markClick func()
+var markClick func(menu bool)
 
-// OnMark calls f when the user clicks the Mainplane mark.
-func (o *Overlay) OnMark(f func()) { markClick = f }
+// OnMark calls f when the user clicks the Mainplane mark; menu is true for a
+// right-click or ctrl+click.
+func (o *Overlay) OnMark(f func(menu bool)) { markClick = f }
 
 //export odMarkClick
-func odMarkClick() {
+func odMarkClick(menu C.int) {
 	if markClick != nil {
-		go markClick()
+		go markClick(menu != 0)
 	}
 }
 

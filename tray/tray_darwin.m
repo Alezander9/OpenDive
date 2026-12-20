@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#include <pthread.h>
 #include "_cgo_export.h"
 
 static void odToggleListen(void);
@@ -56,6 +57,7 @@ static Tray *tray;
 	self.mic.image = [NSImage imageWithSystemSymbolName:on ? @"waveform" : @"mic.slash" accessibilityDescription:on ? @"Mute" : @"Listen"];
 }
 - (void)clear { odClear(); }
+- (void)stop { odStop(); }
 - (void)quit { odQuit(); }
 
 // openTyping shows a white "Talk or type" field over the Mainplane mark at
@@ -136,6 +138,42 @@ void od_tray_open_typing(void) {
 	dispatch_async(dispatch_get_main_queue(), ^{ [tray openTyping]; });
 }
 
+// od_tray_menu pops the tray's menu at the pointer (a right-click on the mark).
+void od_tray_menu(void) {
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[NSApp activateIgnoringOtherApps:YES];
+		[tray.item.menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
+	});
+}
+
+// ctrl+space is Skydive's launcher (and the input source switch), and a hotkey
+// registered with RegisterEventHotKey loses it to them. An active event tap
+// sees the key first: it takes ctrl+space for the typing field while we run.
+static CFMachPortRef spaceTap;
+
+static CGEventRef spaceKey(CGEventTapProxy p, CGEventType type, CGEventRef e, void *ctx) {
+	if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+		CGEventTapEnable(spaceTap, true);
+		return e;
+	}
+	CGEventFlags mods = CGEventGetFlags(e) & (kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand | kCGEventFlagMaskShift);
+	if (CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode) != kVK_Space || mods != kCGEventFlagMaskControl) return e;
+	if (type == kCGEventKeyDown && !CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat)) od_tray_open_typing();
+	return NULL;
+}
+
+static void *spaceWatch(void *arg) {
+	spaceTap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+		CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp), spaceKey, NULL);
+	if (!spaceTap) {
+		fprintf(stderr, "opendive: no event tap for ctrl+space; use ctrl+opt+return\n");
+		return NULL;
+	}
+	CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(NULL, spaceTap, 0), kCFRunLoopCommonModes);
+	CFRunLoopRun();
+	return NULL;
+}
+
 void od_tray_run(void) {
 	[NSApplication sharedApplication];
 	NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
@@ -145,8 +183,9 @@ void od_tray_run(void) {
 	add(m, @"Type an instruction  (ctrl+space or ctrl+opt+return)", @selector(openTyping));
 	tray.listen = add(m, @"Listening  (ctrl+opt+space)", @selector(toggleListen));
 	add(m, @"Clear drawings", @selector(clear));
+	add(m, @"Stop all tasks  (esc esc)", @selector(stop));
 	[m addItem:NSMenuItem.separatorItem];
-	add(m, @"Quit OpenDive", @selector(quit));
+	add(m, @"Quit OpenDive  (or ctrl+c in its Terminal)", @selector(quit));
 	tray.item.menu = m;
 	[tray show];
 
@@ -155,7 +194,7 @@ void od_tray_run(void) {
 	EventHotKeyRef ref;
 	RegisterEventHotKey(kVK_Space, controlKey | optionKey, (EventHotKeyID){'ODIV', 1}, GetApplicationEventTarget(), 0, &ref);
 	RegisterEventHotKey(kVK_Return, controlKey | optionKey, (EventHotKeyID){'ODIV', 2}, GetApplicationEventTarget(), 0, &ref);
-	if (RegisterEventHotKey(kVK_Space, controlKey, (EventHotKeyID){'ODIV', 3}, GetApplicationEventTarget(), 0, &ref))
-		fprintf(stderr, "opendive: ctrl+space is taken (Skydive?); use ctrl+opt+return\n");
+	pthread_t t;
+	pthread_create(&t, NULL, spaceWatch, NULL);
 	[NSApp run];
 }

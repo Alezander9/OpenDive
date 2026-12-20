@@ -18,13 +18,14 @@ OPENAI_API_KEY=... ./opendive          # type an instruction in the terminal and
 ctrl+space                             # or type it in the field over the mark (or click the mark, or ctrl+opt+return)
 ctrl+opt+space                         # listen (or start with -listen); cmd+d in the field, or its mic button
 escape escape                          # within a second: stop all tasks (or the stop button)
+ctrl+c                                 # in its terminal: quit (or Quit in the OD menu bar item, or right-click the mark)
 ./opendive ticks                       # per-stage timings of the last run
 ```
 
 Where things are: `tick/loop.go` runs the two machines, `tick/process.go` turns each period into what the model gets,
 `command/command.go` is the command language, `model/` talks to the model. Every run is logged to `~/.opendive/runs/`.
 
-The shortcuts follow Skydive. Control+Space is also the macOS input source switch (System Settings > Keyboard > Keyboard Shortcuts > Input Sources) and Skydive's own launcher: whichever takes it first wins, so use ctrl+opt+return then.
+The shortcuts follow Skydive. While OpenDive runs it takes Control+Space with an event tap, ahead of Skydive's own launcher and the macOS input source switch; they get it back when it quits.
 
 The two numbers over the mark at the top of the screen are the run's cost so far and the last request's latency (sent to its first command line).
 

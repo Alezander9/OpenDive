@@ -5,10 +5,11 @@ package tray
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework AppKit -framework Carbon
+#cgo LDFLAGS: -framework AppKit -framework Carbon -framework ApplicationServices
 void od_tray_run(void);
 void od_tray_toggle_listen(void);
 void od_tray_open_typing(void);
+void od_tray_menu(void);
 */
 import "C"
 
@@ -42,6 +43,9 @@ func ToggleListen() { C.od_tray_toggle_listen() }
 
 // OpenTyping opens the typing field, as ctrl+opt+return does.
 func OpenTyping() { C.od_tray_open_typing() }
+
+// PopMenu shows the tray's menu at the pointer.
+func PopMenu() { C.od_tray_menu() }
 
 //export odStop
 func odStop() { go menu.Stop() }

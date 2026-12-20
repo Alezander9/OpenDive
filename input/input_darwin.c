@@ -44,7 +44,13 @@ void od_size(double *w, double *h) {
 	*w = r.size.width, *h = r.size.height;
 }
 
+static CFMachPortRef tap;
+
 static CGEventRef tapped(CGEventTapProxy p, CGEventType type, CGEventRef e, void *ctx) {
+	if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+		CGEventTapEnable(tap, true);
+		return e;
+	}
 	if (type == kCGEventKeyDown && CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode) == 53) type = 53; // escape
 	if ((type <= kCGEventScrollWheel || type == 53) && CGEventGetIntegerValueField(e, kCGEventSourceUserData) != mark) odUser(type);
 	return e;
@@ -53,7 +59,7 @@ static CGEventRef tapped(CGEventTapProxy p, CGEventType type, CGEventRef e, void
 static void *watch(void *arg) {
 	CGEventMask m = CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown) |
 		CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventScrollWheel);
-	CFMachPortRef tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, m, tapped, NULL);
+	tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, m, tapped, NULL);
 	if (!tap) { odUser(-1); return NULL; }
 	CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(NULL, tap, 0), kCFRunLoopCommonModes);
 	CFRunLoopRun();

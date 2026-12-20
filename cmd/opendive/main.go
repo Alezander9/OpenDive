@@ -83,13 +83,20 @@ func main() {
 		Quit:   func() { os.Exit(0) },
 	}, func() {
 		ov = overlay.New()
-		ov.OnMark(tray.OpenTyping)
+		ov.OnMark(func(menu bool) {
+			if menu {
+				tray.PopMenu()
+			} else {
+				tray.OpenTyping()
+			}
+		})
 		sw, sh := input.Size()
 		lg, err := log.Open(*dir, map[string]any{"model": *modelName, "tier": *tier, "effort": *effort, "width": *width, "screen": []float64{sw, sh}})
 		if err != nil {
 			fail(err)
 		}
 		fmt.Fprintln(os.Stderr, "opendive: logging to", lg.Path)
+		fmt.Fprintln(os.Stderr, "opendive: ctrl+space types, esc esc stops; quit with ctrl+c here, the OD menu in the menu bar, or a right-click on the mark")
 		h := *width * int(sh) / int(sw)
 		p := provider.OpenAI("", key)
 		if *chatgpt != "" {

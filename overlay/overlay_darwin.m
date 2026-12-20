@@ -216,15 +216,17 @@ static NSDictionary *goalFont(void) {
 }
 @end
 
-// MarkView takes clicks on the mark, which open the typing field.
+// MarkView takes clicks on the mark: a click opens the typing field, a
+// right-click or ctrl+click the menu (with Quit).
 @interface MarkView : NSView
 @end
 
-extern void odMarkClick(void);
+extern void odMarkClick(int menu);
 
 @implementation MarkView
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (void)mouseDown:(NSEvent *)e { odMarkClick(); }
+- (void)mouseDown:(NSEvent *)e { odMarkClick((e.modifierFlags & NSEventModifierFlagControl) != 0); }
+- (void)rightMouseDown:(NSEvent *)e { odMarkClick(1); }
 @end
 
 static NSPanel *inkPanel, *hudPanel, *taskPanel, *markPanel;
