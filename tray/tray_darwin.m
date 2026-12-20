@@ -2,7 +2,28 @@
 #import <Carbon/Carbon.h>
 #include "_cgo_export.h"
 
-@interface Tray : NSObject <NSTextFieldDelegate>
+// FieldPanel can take the keyboard, though it has no title bar.
+@interface FieldPanel : NSPanel
+@end
+@implementation FieldPanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+@end
+
+// StopView is the round stop button at the field's right end: it stops all tasks.
+@interface StopView : NSView
+@end
+@implementation StopView
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
+- (void)mouseDown:(NSEvent *)e { odStop(); }
+- (void)drawRect:(NSRect)r {
+	[[NSColor colorWithWhite:0.07 alpha:1] setFill];
+	[[NSBezierPath bezierPathWithOvalInRect:self.bounds] fill];
+	[NSColor.whiteColor setFill];
+	NSRectFill(NSInsetRect(self.bounds, 8, 8));
+}
+@end
+
+@interface Tray : NSObject <NSTextFieldDelegate, NSWindowDelegate>
 @property NSStatusItem *item;
 @property NSMenuItem *listen;
 @property NSPanel *typing;
@@ -25,21 +46,33 @@ static Tray *tray;
 - (void)clear { odClear(); }
 - (void)quit { odQuit(); }
 
-// openTyping shows a field for one instruction; Return sends it and gives
-// the focus back to the app the user was in.
+// openTyping shows a white "Talk or type" field over the Mainplane mark at
+// the top center; Return sends it, Esc or a click elsewhere closes it, and
+// the focus goes back to the app the user was in.
 - (void)openTyping {
+	double w = 340, h = 36;
 	if (!self.typing) {
-		self.typing = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 520, 44) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskUtilityWindow backing:NSBackingStoreBuffered defer:NO];
-		self.typing.title = @"OpenDive";
-		self.typing.level = NSFloatingWindowLevel;
-		self.field = [[NSTextField alloc] initWithFrame:NSMakeRect(10, 10, 500, 24)];
-		self.field.placeholderString = @"Tell OpenDive what to do";
+		self.typing = [[FieldPanel alloc] initWithContentRect:NSMakeRect(0, 0, w, h) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+		self.typing.opaque = NO, self.typing.backgroundColor = NSColor.clearColor, self.typing.hasShadow = YES;
+		self.typing.level = NSPopUpMenuWindowLevel + 1; // over the mark
+		self.typing.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+		self.typing.sharingType = NSWindowSharingNone;
+		self.typing.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+		self.typing.delegate = self;
+		NSView *bg = self.typing.contentView;
+		bg.wantsLayer = YES, bg.layer.backgroundColor = NSColor.whiteColor.CGColor, bg.layer.cornerRadius = h / 2;
+		self.field = [[NSTextField alloc] initWithFrame:NSMakeRect(16, 9, w - 56, 18)];
+		self.field.bordered = NO, self.field.drawsBackground = NO, self.field.focusRingType = NSFocusRingTypeNone;
+		self.field.font = [NSFont systemFontOfSize:13];
+		self.field.placeholderString = @"Talk or type";
 		self.field.delegate = self;
-		[self.typing.contentView addSubview:self.field];
+		[bg addSubview:self.field];
+		[bg addSubview:[[StopView alloc] initWithFrame:NSMakeRect(w - 32, 6, 24, 24)]];
 	}
 	NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
 	if (front.processIdentifier != getpid()) self.prev = front;
-	[self.typing center];
+	NSRect s = NSScreen.screens[0].frame;
+	[self.typing setFrame:NSMakeRect(NSMidX(s) - w / 2, NSMaxY(s) - 58 - h / 2, w, h) display:NO]; // centered on the mark (overlay markY)
 	[NSApp activateIgnoringOtherApps:YES];
 	[self.typing makeKeyAndOrderFront:nil];
 	[self.typing makeFirstResponder:self.field];
@@ -60,6 +93,7 @@ static Tray *tray;
 	}
 	return NO;
 }
+- (void)windowDidResignKey:(NSNotification *)n { [self.typing orderOut:nil]; }
 @end
 
 static OSStatus hotkey(EventHandlerCallRef h, EventRef e, void *ctx) {
@@ -77,6 +111,10 @@ static NSMenuItem *add(NSMenu *m, NSString *title, SEL sel) {
 
 void od_tray_toggle_listen(void) {
 	dispatch_async(dispatch_get_main_queue(), ^{ [tray toggleListen]; });
+}
+
+void od_tray_open_typing(void) {
+	dispatch_async(dispatch_get_main_queue(), ^{ [tray openTyping]; });
 }
 
 void od_tray_run(void) {

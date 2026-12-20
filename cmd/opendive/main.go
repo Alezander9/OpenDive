@@ -77,11 +77,13 @@ func main() {
 	var ov *overlay.Overlay
 	tray.Run(tray.Menu{
 		Type:   func(s string) { loop.Typed(s) },
+		Stop:   func() { loop.StopTasks() },
 		Listen: listen(&loop, &ov, strings.Split(*words, ",")),
 		Clear:  func() { ov.Clear("") },
 		Quit:   func() { os.Exit(0) },
 	}, func() {
 		ov = overlay.New()
+		ov.OnMark(tray.OpenTyping)
 		sw, sh := input.Size()
 		lg, err := log.Open(*dir, map[string]any{"model": *modelName, "tier": *tier, "effort": *effort, "width": *width, "screen": []float64{sw, sh}})
 		if err != nil {

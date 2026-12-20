@@ -321,9 +321,9 @@ func (l *Loop) runner() {
 	}
 }
 
-// stopTasks is the user's stop button: all tasks close, the rest of the
+// StopTasks is the user's stop button: all tasks close, the rest of the
 // reply in flight is skipped and holds are released.
-func (l *Loop) stopTasks() {
+func (l *Loop) StopTasks() {
 	l.mu.Lock()
 	l.tasks = nil
 	if l.skip != nil {
@@ -375,7 +375,7 @@ func (l *Loop) memoryVerb(c command.Cmd) error {
 		go l.Line("recall " + c.Text + ":\n" + strings.Join(hits[max(0, len(hits)-10):], "\n"))
 	}
 	if len(l.tasks) > 0 {
-		l.Env.Overlay.Task(l.tasks[0].title, l.stopTasks) // the oldest open task is the one shown
+		l.Env.Overlay.Task(l.tasks[0].title, l.StopTasks) // the oldest open task is the one shown
 	} else {
 		l.Env.Overlay.Task("", nil)
 	}

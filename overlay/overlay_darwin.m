@@ -215,7 +215,18 @@ static NSDictionary *goalFont(void) {
 }
 @end
 
-static NSPanel *inkPanel, *hudPanel, *taskPanel;
+// MarkView takes clicks on the mark, which open the typing field.
+@interface MarkView : NSView
+@end
+
+extern void odMarkClick(void);
+
+@implementation MarkView
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
+- (void)mouseDown:(NSEvent *)e { odMarkClick(); }
+@end
+
+static NSPanel *inkPanel, *hudPanel, *taskPanel, *markPanel;
 static InkView *ink;
 static HudView *hudView;
 static TaskView *taskView;
@@ -243,6 +254,13 @@ void od_overlay_init(const char *svg) {
 		taskView = [TaskView new], taskPanel = panel(taskView);
 		taskPanel.ignoresMouseEvents = NO, taskPanel.sharingType = NSWindowSharingNone;
 		[taskPanel orderOut:nil];
+		MarkView *mark = [MarkView new];
+		markPanel = panel(mark);
+		NSRect s = NSScreen.screens[0].frame;
+		[markPanel setFrame:NSMakeRect(NSMidX(s) - 15, NSMaxY(s) - markY - 15, 30, 30) display:NO];
+		mark.frame = NSMakeRect(0, 0, 30, 30);
+		markPanel.ignoresMouseEvents = NO, markPanel.sharingType = NSWindowSharingNone;
+		[hudPanel orderFrontRegardless]; // the HUD draws the mark over its click target
 		// Redraw the HUD while something on it moves or fades, and the ink while a pen draws.
 		[NSTimer scheduledTimerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *t) {
 			if (hudView.thinking || hudView.listening || (hudView.intentAt && -hudView.intentAt.timeIntervalSinceNow < 1.5) ||
@@ -292,6 +310,7 @@ void od_task(const char *c) {
 		[taskPanel setFrame:NSMakeRect(s.origin.x + (s.size.width - w) / 2, NSMaxY(s) - markY - 6 - taskH, w, taskH) display:NO];
 		taskView.frame = NSMakeRect(0, 0, w, taskH), taskView.needsDisplay = YES;
 		[taskPanel orderFrontRegardless];
+		[markPanel orderFrontRegardless];
 		[hudPanel orderFrontRegardless]; // the mark over the pill; the HUD lets clicks through to it
 	});
 }

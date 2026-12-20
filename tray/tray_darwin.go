@@ -1,5 +1,5 @@
 // Package tray is the menu-bar icon, its menu, the global hotkeys, and the
-// small window where the user types an instruction. It owns the app's main
+// field over the Mainplane mark where the user types an instruction. It owns the app's main
 // thread.
 package tray
 
@@ -8,6 +8,7 @@ package tray
 #cgo LDFLAGS: -framework AppKit -framework Carbon
 void od_tray_run(void);
 void od_tray_toggle_listen(void);
+void od_tray_open_typing(void);
 */
 import "C"
 
@@ -16,9 +17,11 @@ import "runtime"
 func init() { runtime.LockOSThread() } // AppKit runs on the main thread
 
 // Menu is what the user can do from the tray and the hotkeys:
-// ctrl+opt+space toggles listening, ctrl+opt+return opens the typing window.
+// ctrl+opt+space toggles listening, ctrl+opt+return opens the typing field,
+// whose stop button calls Stop.
 type Menu struct {
 	Type   func(text string)
+	Stop   func()
 	Listen func(on bool)
 	Clear  func()
 	Quit   func()
@@ -36,6 +39,12 @@ func Run(m Menu, main func()) {
 
 // ToggleListen turns listening on or off, as the menu does.
 func ToggleListen() { C.od_tray_toggle_listen() }
+
+// OpenTyping opens the typing field, as ctrl+opt+return does.
+func OpenTyping() { C.od_tray_open_typing() }
+
+//export odStop
+func odStop() { go menu.Stop() }
 
 //export odTyped
 func odTyped(c *C.char) { menu.Type(C.GoString(c)) }

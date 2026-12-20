@@ -101,5 +101,17 @@ func odTaskStop() {
 	}
 }
 
+var markClick func()
+
+// OnMark calls f when the user clicks the Mainplane mark.
+func (o *Overlay) OnMark(f func()) { markClick = f }
+
+//export odMarkClick
+func odMarkClick() {
+	if markClick != nil {
+		go markClick()
+	}
+}
+
 // Thinking shows or hides the ring drawn while a reply streams.
 func (o *Overlay) Thinking(on bool) { hud(hudThinking, map[bool]float64{true: 1}[on], 0, "") }
