@@ -45,6 +45,8 @@ label X,Y [style title|headline|body|caption] : TEXT    platter X1,Y1,X2,Y2
                                        write and label text wraps at %[1]d pixels wide (sooner at the right edge)
                                        drawing options after the coordinates: COLOR (a name or #RRGGBB[AA]), fill COLOR, width N, id NAME (the same id replaces a drawing)
 clear [ID]                             removes drawings; drawings show in your frames
+select X1,Y1,X2,Y2 move DX,DY | copy DX,DY | delete
+                                       the drawings wholly inside the box: moved or copied DX,DY away, or deleted
 say [X,Y :] TEXT                       a caption to the user, centered under X,Y (default: bottom center); wraps at %[2]d pixels wide
 stop                                   ends what you are doing
 task #N TEXT                           opens task N (a short name you pick), or retitles it; TEXT a few words. The user sees the oldest open task with a stop button
@@ -336,6 +338,25 @@ func Run(c Cmd, e *Env) error {
 			id = c.Words[0]
 		}
 		e.Overlay.Clear(id)
+	case "select":
+		if len(c.Groups) == 0 || len(c.Groups[0].N) != 4 || len(c.Words) != 1 {
+			return fmt.Errorf("want select X1,Y1,X2,Y2 move DX,DY, copy DX,DY or delete")
+		}
+		var box [4]float64
+		for i, v := range c.Groups[0].N {
+			box[i] = v * e.Scale
+		}
+		op, dx, dy := c.Words[0], 0.0, 0.0
+		switch {
+		case op == "delete" && len(c.Groups) == 1:
+		case (op == "move" || op == "copy") && len(c.Groups) == 2 && len(c.Groups[1].N) == 2:
+			dx, dy = c.Groups[1].N[0]*e.Scale, c.Groups[1].N[1]*e.Scale
+		default:
+			return fmt.Errorf("want select X1,Y1,X2,Y2 move DX,DY, copy DX,DY or delete")
+		}
+		if e.Overlay.Select(box, op, dx, dy) == 0 {
+			return fmt.Errorf("no drawing wholly inside the box")
+		}
 	case "stop", "task", "note", "memorize", "done", "dismiss", "recall":
 		return e.Memory(c)
 	default:

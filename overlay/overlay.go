@@ -118,6 +118,52 @@ func (o *Overlay) Clear(id string) {
 	o.show()
 }
 
+// Select moves or copies by dx,dy, or deletes, the drawings wholly inside the
+// box x1,y1,x2,y2 (a circle or arc by its center). It returns how many it took.
+func (o *Overlay) Select(box [4]float64, op string, dx, dy float64) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	pts := func(s Shape) int { // how many numbers are points
+		if s.Kind == "circle" || s.Kind == "arc" {
+			return 2
+		}
+		return len(s.N)
+	}
+	in := func(s Shape) bool {
+		for i := 0; i+1 < pts(s); i += 2 {
+			if s.N[i] < min(box[0], box[2]) || s.N[i] > max(box[0], box[2]) || s.N[i+1] < min(box[1], box[3]) || s.N[i+1] > max(box[1], box[3]) {
+				return false
+			}
+		}
+		return true
+	}
+	var out []Shape
+	took := 0
+	for _, s := range o.shapes {
+		if !in(s) {
+			out = append(out, s)
+			continue
+		}
+		took++
+		m := s
+		m.N = slices.Clone(s.N)
+		for i := 0; i+1 < pts(s); i += 2 {
+			m.N[i], m.N[i+1] = m.N[i]+dx, m.N[i+1]+dy
+		}
+		switch op {
+		case "move":
+			out = append(out, m)
+		case "copy":
+			o.n++
+			m.ID = fmt.Sprintf("_%d", o.n)
+			out = append(out, s, m)
+		}
+	}
+	o.shapes = out
+	o.show()
+	return took
+}
+
 // near reports whether any point of a passes within d of any point of b.
 func near(a, b []float64, d float64) bool {
 	for i := 0; i+1 < len(a); i += 2 {
