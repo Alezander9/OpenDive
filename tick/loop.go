@@ -75,6 +75,7 @@ func New(m *model.Model, l *log.Log, env *command.Env, state func(bool), maxUSD 
 	env.Changed = func() <-chan struct{} { lp.mu.Lock(); defer lp.mu.Unlock(); return lp.changed }
 	env.Cut = func() <-chan struct{} { lp.mu.Lock(); defer lp.mu.Unlock(); return lp.cut }
 	env.Memory = lp.memoryVerb
+	env.Line = lp.Line
 	return lp
 }
 
@@ -250,7 +251,14 @@ func (l *Loop) send(ctx context.Context, q []*Processed) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex // rec.Lines grows here while the runner fills in earlier ones
 	rec.Sent = l.Log.Ms(time.Now())
+	var block []string // a sh << block, until its end line
 	r, err := l.Model.Send(ctx, parts, func(s string) {
+		if t := strings.TrimSpace(s); block != nil || t == "sh <<" {
+			if block = append(block, s); t != "end" {
+				return
+			}
+			s, block = strings.Join(block, "\n"), nil
+		}
 		mu.Lock()
 		lr := &log.Line{Text: s, Done: l.Log.Ms(time.Now())}
 		rec.Lines = append(rec.Lines, lr)
@@ -262,6 +270,9 @@ func (l *Loop) send(ctx context.Context, q []*Processed) {
 		l.lines <- line{cmd: s, rec: lr, skip: &skip, done: wg.Done}
 	})
 	rec.End, rec.Created, rec.First = l.Log.Ms(time.Now()), l.Log.Ms(r.Created), l.Log.Ms(r.First)
+	if block != nil {
+		l.Line(fmt.Sprintf("error: sh << (%d lines): the reply ended before its end line; it did not run", len(block)-1))
+	}
 	if err != nil {
 		rec.Err = err.Error()
 	}
@@ -320,14 +331,18 @@ func (l *Loop) runner() {
 			err = command.Run(c, l.Env)
 		}
 		ln.rec.Ran = l.Log.Ms(time.Now())
+		shown := ln.cmd
+		if n := strings.Count(shown, "\n"); n > 0 { // a sh block
+			shown = fmt.Sprintf("sh << (%d lines)", n-1)
+		}
 		switch {
 		case err == nil:
-			l.Line("did: " + ln.cmd)
+			l.Line("did: " + shown)
 		case *ln.skip:
 			ln.rec.Err = "skipped"
 		default:
 			ln.rec.Err = err.Error()
-			l.Line("error: " + ln.cmd + ": " + err.Error())
+			l.Line("error: " + shown + ": " + err.Error())
 		}
 		if h := input.Held(); len(h) > 0 {
 			l.Line("held: " + strings.Join(h, ", "))
@@ -350,6 +365,7 @@ func (l *Loop) StopTasks() {
 	l.mu.Unlock()
 	l.Env.Overlay.Task("", nil)
 	input.ReleaseAll()
+	command.StopShells()
 	l.Line("user stopped all tasks")
 }
 

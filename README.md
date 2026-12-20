@@ -9,18 +9,30 @@ request machine: whenever no request is in flight: send all ready processed tick
                  -> each streamed line of the reply runs at once
 ```
 
-macOS 26 for now. Needs Go 1.27, Xcode (swiftc), Screen Recording, Accessibility and Microphone for the terminal that runs it, and an OpenAI key.
+macOS 26 for now. Needs Go 1.27, Xcode (swiftc) and an OpenAI key.
 
 ```
-go generate ./speech                   # builds the Swift speech shim
-go build ./cmd/opendive
-OPENAI_API_KEY=... ./opendive          # type an instruction in the terminal and press Return
-ctrl+space                             # or type it in the field over the mark (or click the mark, or ctrl+opt+return)
-ctrl+opt+space                         # listen (or start with -listen); cmd+d in the field, or its mic button
+go run ./build                         # makes ~/Applications/OpenDive.app and signs it (see below)
+./opendive setkey < FILE               # puts the OpenAI key in the login keychain (or OPENAI_API_KEY, -key FILE, ~/.opendive/config)
+open ~/Applications/OpenDive.app       # first start: it lists the permissions it needs and opens their settings
+ctrl+space                             # type an instruction in the field over the mark (or click the mark, or ctrl+opt+return)
+ctrl+opt+space                         # listen (or "listen true" in ~/.opendive/config); cmd+d in the field, or its mic button
 escape escape                          # within a second: stop all tasks (or the stop button)
-ctrl+c                                 # in its terminal: quit (or Quit in the OD menu bar item, or right-click the mark)
+                                       # quit: Quit in the OD menu bar item, or right-click the mark
+```
+
+The app signs with "OpenDive Local", a self-signed certificate that the first build makes in the login keychain (no Apple account). macOS then asks once for the login password so that codesign may use it: click Always Allow. The identity stays the same, so the permissions survive rebuilds. OPENDIVE_SIGN_IDENTITY signs with another identity.
+
+macOS gives permissions to the app that started a process: OpenDive.app holds Screen Recording, Accessibility, Microphone, and Automation for the apps its scripts control. Started from a terminal, the app starts itself again through macOS and logs to `~/.opendive/opendive.log`. For development, a bare binary runs in the terminal with the terminal's permissions (quit with ctrl+c):
+
+```
+go generate ./speech && go build ./cmd/opendive && ./opendive -listen    # type an instruction in the terminal and press Return
 ./opendive ticks                       # per-stage timings of the last run
 ```
+
+`~/.opendive/config` holds flag defaults, one per line (`listen true`, `maxusd 3`), and can hold `openai_key KEY`.
+
+The model can run shell commands: `sh CMD` runs at once in the background, and a `sh <<` block runs when its `end` line arrives. The output (at most 2,000 characters) comes back in its next message. When macOS refuses a permission, the model is told not to retry and to ask you.
 
 Where things are: `tick/loop.go` runs the two machines, `tick/process.go` turns each period into what the model gets,
 `command/command.go` is the command language, `model/` talks to the model. Every run is logged to `~/.opendive/runs/`.

@@ -25,6 +25,7 @@ held: ...                         buttons or keys you still hold
 user input (...)                  the user used the mouse or keyboard; if you were acting, the rest of your reply was skipped and all holds released
 no changes                        nothing new; it comes only while a task is open
 user stopped all tasks            the user pressed stop: all tasks are closed, the rest of your reply was skipped
+sh exit N: CMD                    a sh command ended; its output follows (at most 2000 characters)
 context left N of M tokens        first in each message; at 0 the context starts fresh
 Reply with command lines only, one per line, or with an empty reply when nothing should be done now. Each line runs the moment it is complete. No explanations.
 
@@ -39,6 +40,8 @@ press KEY|COMBO                        `+pressExample+`
 sleep MS    wait MS                    wait: until the screen changes, at most MS
 open APP
 window move APP X,Y[,W,H]    window resize APP W,H    window min APP    window focus APP
+sh CMD                                 runs CMD in zsh in the background (stopped after 60 s); its result comes as a sh line
+sh <<                                  the lines up to a line "end" are one script, run when end arrives
 rect X1,Y1,X2,Y2    circle X,Y,R    arc X,Y,R,START,END    line X1,Y1,X2,Y2    arrow X1,Y1,X2,Y2    polyline X1,Y1 X2,Y2 ...
 pen X1,Y1 X2,Y2 ...    marker X1,Y1 X2,Y2 ...    eraser X1,Y1 X2,Y2 ...
 write X,Y : TEXT                       handwriting; X,Y is its top left
@@ -61,6 +64,7 @@ Rules:
 - Act at once when a request is clear and its target is visible in the newest frame. Chain lines when you are sure of them (click a field, text, press return).
 - Never repeat a line that already ran unless the newest frame shows it failed. After an action, wait for the next frame to check it.
 - A later request that changes an earlier one wins.
+- macOS permission dialogs are the user's: never click Allow or change privacy settings. When a sh result says a permission was denied, do not retry it: tell the user.
 - Speech arrives in pieces, often mid-sentence. Act as soon as the intent is clear; if a piece is not yet a clear request, reply empty and the next piece comes. If later words change the request, correct what you did (undo or redo as needed): acting on the first version and then correcting it is expected.
 - A frame right after your action may not show its effect yet: do not repeat an action until a later frame shows it failed.
 - To wait for something to appear, reply empty: a new frame comes when the screen changes.
@@ -99,7 +103,7 @@ type Cmd struct {
 }
 
 // textVerbs take the rest of the line as text.
-var textVerbs = map[string]bool{"text": true, "say": true, "task": true, "dismiss": true, "memorize": true, "search": true, "open": true, "note": true, "done": true}
+var textVerbs = map[string]bool{"text": true, "say": true, "task": true, "dismiss": true, "memorize": true, "search": true, "open": true, "note": true, "done": true, "sh": true}
 
 // Parse reads one line.
 func Parse(line string) (Cmd, error) {
@@ -184,6 +188,7 @@ type Env struct {
 	Changed func() <-chan struct{} // closed at the next frame
 	Cut     func() <-chan struct{} // closed at the user's next input
 	Memory  func(c Cmd) error
+	Line    func(s string) // a line for the model's next message
 }
 
 // speeds are pointer speeds in points per second.
@@ -359,6 +364,8 @@ func Run(c Cmd, e *Env) error {
 		if e.Overlay.Select(box, op, dx, dy) == 0 {
 			return fmt.Errorf("no drawing wholly inside the box")
 		}
+	case "sh":
+		return sh(c, e)
 	case "stop", "task", "note", "memorize", "done", "dismiss", "search", "newcontext":
 		return e.Memory(c)
 	default:

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,6 +41,17 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "setkey" {
+		b, err := io.ReadAll(os.Stdin)
+		if err == nil {
+			err = setKey(strings.TrimSpace(string(b)))
+		}
+		if err != nil {
+			fail(err)
+		}
+		fmt.Fprintln(os.Stderr, "opendive: key saved")
+		return
+	}
 	modelName := flag.String("model", "gpt-6.1-terra", "OpenAI model")
 	tier := flag.String("tier", "fast", "service tier")
 	effort := flag.String("effort", "none", "reasoning effort")
@@ -52,7 +64,11 @@ func main() {
 	chatgpt := flag.String("chatgpt", "", "use the ChatGPT plan: a dir with the login's chatgpt.json, instead of a key")
 	listenOn := flag.Bool("listen", false, "start with listening on")
 	words := flag.String("words", "", "comma-separated names and words that speech should expect")
+	configKey := config(filepath.Join(home, ".opendive", "config"))
 	flag.Parse()
+	if relaunch() {
+		return
+	}
 
 	key := os.Getenv("OPENAI_API_KEY")
 	if *keyFile != "" {
@@ -62,8 +78,14 @@ func main() {
 		}
 		key = strings.TrimSpace(string(b))
 	}
+	if key == "" {
+		key = configKey
+	}
+	if key == "" {
+		key = storedKey()
+	}
 	if key == "" && *chatgpt == "" {
-		fail(fmt.Errorf("no OpenAI key: set OPENAI_API_KEY or -key"))
+		fail(fmt.Errorf("no OpenAI key: run opendive setkey < FILE, or set OPENAI_API_KEY, -key FILE or openai_key in ~/.opendive/config"))
 	}
 	params := map[string]json.RawMessage{
 		"reasoning":         json.RawMessage(fmt.Sprintf(`{"effort":%q}`, *effort)),
@@ -82,6 +104,9 @@ func main() {
 		Clear:  func() { ov.Clear("") },
 		Quit:   func() { os.Exit(0) },
 	}, func() {
+		if !tray.Grants() {
+			fail(fmt.Errorf("missing permissions"))
+		}
 		ov = overlay.New()
 		ov.OnMark(func(menu bool) {
 			if menu {
@@ -150,6 +175,32 @@ func listen(loop **tick.Loop, ov **overlay.Overlay, words []string) func(bool) {
 			}
 		}()
 	}
+}
+
+// config reads ~/.opendive/config: lines "NAME VALUE" set the default of flag
+// NAME, and "openai_key KEY" is the key; # starts a comment.
+func config(path string) (key string) {
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return ""
+	}
+	if err != nil {
+		fail(err)
+	}
+	for _, ln := range strings.Split(string(b), "\n") {
+		name, val, _ := strings.Cut(strings.TrimSpace(ln), " ")
+		val = strings.TrimSpace(val)
+		switch {
+		case name == "" || strings.HasPrefix(name, "#"):
+		case name == "openai_key":
+			key = val
+		default:
+			if err := flag.Set(name, val); err != nil {
+				fail(fmt.Errorf("%s: %s: %v", path, name, err))
+			}
+		}
+	}
+	return key
 }
 
 func fail(err error) {
