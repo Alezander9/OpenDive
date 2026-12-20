@@ -53,11 +53,11 @@ type Loop struct {
 	lines   chan line
 	n       int // requests sent
 	spent   float64
-	tokens  int    // the context's size at the last reply
-	lastJPG []byte // the last frame sent
+	tokens  int     // the context's size at the last reply
+	latency float64 // ms from sending the last request with command lines to its first line
+	lastJPG []byte  // the last frame sent
 	memory  []string
-	goal    string   // while set, the loop sends whenever it is free
-	notes   []string // the model's notes on the goal, for the rebuild recap
+	tasks   []task   // open, oldest first; while any is open the loop sends whenever it is free
 	said    []string // every text line sent, for recall
 }
 
@@ -154,8 +154,8 @@ func (l *Loop) ticks(ctx context.Context) {
 			p := process(t, prev)
 			p.Done, prev = time.Now(), p
 			l.mu.Lock()
-			if p.Empty() && l.goal != "" && !l.acting && l.busy == 0 && len(l.queue) == 0 {
-				p.Text = []string{"no changes"} // an open goal keeps the loop going
+			if p.Empty() && len(l.tasks) > 0 && !l.acting && l.busy == 0 && len(l.queue) == 0 {
+				p.Text = []string{"no changes"} // an open task keeps the loop going
 			}
 			l.mu.Unlock()
 			rec := &log.Tick{Kind: "tick", N: n, Start: l.Log.Ms(t.Start), End: l.Log.Ms(t.End), Done: l.Log.Ms(p.Done), Frames: len(t.Frames), Text: strings.Join(p.Text, "\n")}
@@ -250,7 +250,14 @@ func (l *Loop) send(ctx context.Context, q []*Processed) {
 	u := r.Usage
 	rec.Input, rec.Cached, rec.Output, rec.USD = u.Input+u.CacheWrite, u.CacheRead, u.Output, model.USD(u)
 	l.tokens = rec.Input + rec.Cached + rec.Output
-	if l.spent += rec.USD; l.spent > l.MaxUSD {
+	l.spent += rec.USD
+	mu.Lock()
+	if len(rec.Lines) > 0 { // latency: sent to the first command line
+		l.latency = rec.Lines[0].Done - rec.Sent
+	}
+	mu.Unlock()
+	l.Env.Overlay.Stats(l.spent, l.latency)
+	if l.spent > l.MaxUSD {
 		l.Log.Write(rec)
 		panic(fmt.Sprintf("spent $%.2f, past -maxusd", l.spent))
 	}
@@ -274,11 +281,11 @@ func (l *Loop) recap() []string {
 	for _, m := range l.memory {
 		r = append(r, "memory: "+m)
 	}
-	if l.goal != "" {
-		r = append(r, "goal: "+l.goal)
-	}
-	for _, s := range l.notes {
-		r = append(r, "note: "+s)
+	for _, t := range l.tasks {
+		r = append(r, fmt.Sprintf("task #%s %s", t.id, t.title))
+		for _, s := range t.notes {
+			r = append(r, fmt.Sprintf("note #%s %s", t.id, s))
+		}
 	}
 	return r
 }
@@ -314,39 +321,48 @@ func (l *Loop) runner() {
 	}
 }
 
-// stopGoal is the user's stop button: the goal closes, the rest of the
+// stopTasks is the user's stop button: all tasks close, the rest of the
 // reply in flight is skipped and holds are released.
-func (l *Loop) stopGoal() {
+func (l *Loop) stopTasks() {
 	l.mu.Lock()
-	l.goal, l.notes = "", nil
+	l.tasks = nil
 	if l.skip != nil {
 		*l.skip = true
 	}
 	l.mu.Unlock()
-	l.Env.Overlay.Goal("", nil)
+	l.Env.Overlay.Task("", nil)
 	input.ReleaseAll()
-	l.Line("user stopped goal")
+	l.Line("user stopped all tasks")
 }
 
 // memoryVerb runs the commands that change the loop's own state.
 func (l *Loop) memoryVerb(c command.Cmd) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	id, text, _ := strings.Cut(strings.TrimPrefix(c.Text, "#"), " ")
+	i := slices.IndexFunc(l.tasks, func(t task) bool { return t.id == id })
 	switch c.Verb {
 	case "stop":
 		if l.skip != nil {
 			*l.skip = true
 		}
 		go input.ReleaseAll()
-	case "goal":
-		l.goal = c.Text
-		l.Env.Overlay.Goal(c.Text, l.stopGoal)
-	case "done":
-		l.goal, l.notes = "", nil
-		l.Env.Overlay.Goal("", nil)
+	case "task":
+		if i < 0 {
+			l.tasks, i = append(l.tasks, task{id: id}), len(l.tasks)
+		}
+		l.tasks[i].title = text
+	case "done", "dismiss":
+		if i < 0 {
+			return fmt.Errorf("no open task #%s", id)
+		}
+		l.tasks = slices.Delete(l.tasks, i, i+1)
 	case "note":
-		l.notes = append(l.notes, c.Text)
-		l.notes = l.notes[max(0, len(l.notes)-8):]
+		if i < 0 {
+			return fmt.Errorf("no open task #%s", id)
+		}
+		l.tasks[i].notes = append(l.tasks[i].notes, text)
+		l.tasks[i].notes = l.tasks[i].notes[max(0, len(l.tasks[i].notes)-8):]
 	case "memorize":
 		l.memory = append(l.memory, c.Text)
 	case "recall":
@@ -358,5 +374,16 @@ func (l *Loop) memoryVerb(c command.Cmd) error {
 		}
 		go l.Line("recall " + c.Text + ":\n" + strings.Join(hits[max(0, len(hits)-10):], "\n"))
 	}
+	if len(l.tasks) > 0 {
+		l.Env.Overlay.Task(l.tasks[0].title, l.stopTasks) // the oldest open task is the one shown
+	} else {
+		l.Env.Overlay.Task("", nil)
+	}
 	return nil
+}
+
+// task is a task the model keeps open: a short title the user sees, and notes for the rebuild recap.
+type task struct {
+	id, title string
+	notes     []string
 }

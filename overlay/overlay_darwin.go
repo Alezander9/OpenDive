@@ -4,15 +4,16 @@ package overlay
 #cgo CFLAGS: -x objective-c -fobjc-arc
 #cgo LDFLAGS: -framework AppKit
 #include <stdlib.h>
-void od_overlay_init(void);
+void od_overlay_init(const char *svg);
 unsigned od_ink_window(void);
 void od_ink_set(const char *shapes);
 void od_hud(int what, double x, double y, const char *text);
-void od_goal(const char *text);
+void od_task(const char *text);
 */
 import "C"
 
 import (
+	_ "embed"
 	"fmt"
 	"strings"
 	"unsafe"
@@ -20,7 +21,9 @@ import (
 
 // New opens the overlay windows. The app's run loop must be running (tray.Run).
 func New() *Overlay {
-	C.od_overlay_init()
+	cs := C.CString(markSVG)
+	defer C.free(unsafe.Pointer(cs))
+	C.od_overlay_init(cs)
 	return &Overlay{}
 }
 
@@ -47,7 +50,13 @@ const (
 	hudThinking
 	hudListening
 	hudHeard
+	hudStats
 )
+
+// markSVG is the Mainplane mark (pkg/web/favicon.svg of the mainplane repo).
+//
+//go:embed mark.svg
+var markSVG string
 
 func hud(what int, x, y float64, text string) {
 	cs := C.CString(text)
@@ -70,20 +79,25 @@ func (o *Overlay) Heard(text string, final bool) {
 	hud(hudHeard, map[bool]float64{true: 1}[final], 0, text)
 }
 
-var goalStop func()
-
-// Goal shows the goal with a stop button that calls stop; "" hides it.
-func (o *Overlay) Goal(text string, stop func()) {
-	goalStop = stop
-	cs := C.CString(text)
-	defer C.free(unsafe.Pointer(cs))
-	C.od_goal(cs)
+// Stats shows the session's cost and the last request's latency over the mark.
+func (o *Overlay) Stats(usd, ms float64) {
+	hud(hudStats, 0, 0, fmt.Sprintf("$%.2f   %.0f ms", usd, ms))
 }
 
-//export odGoalStop
-func odGoalStop() {
-	if goalStop != nil {
-		go goalStop()
+var taskStop func()
+
+// Task shows the task with a stop button that calls stop; "" hides it.
+func (o *Overlay) Task(text string, stop func()) {
+	taskStop = stop
+	cs := C.CString(text)
+	defer C.free(unsafe.Pointer(cs))
+	C.od_task(cs)
+}
+
+//export odTaskStop
+func odTaskStop() {
+	if taskStop != nil {
+		go taskStop()
 	}
 }
 

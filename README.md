@@ -23,4 +23,6 @@ ctrl+opt+space                         # listen (or start with -listen)
 Where things are: `tick/loop.go` runs the two machines, `tick/process.go` turns each period into what the model gets,
 `command/command.go` is the command language, `model/` talks to the model. Every run is logged to `~/.opendive/runs/`.
 
+The two numbers over the mark at the top of the screen are the run's cost so far and the last request's latency (sent to its first command line).
+
 MIT license.

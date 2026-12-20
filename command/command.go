@@ -23,8 +23,8 @@ heard: TEXT                       speech, in pieces: the words since the last pi
 did: LINE / error: LINE: WHY      your earlier command lines, run or failed
 held: ...                         buttons or keys you still hold
 user input (...)                  the user used the mouse or keyboard; if you were acting, the rest of your reply was skipped and all holds released
-no changes                        nothing new; it comes only while a goal is open
-user stopped goal                 the user pressed stop: the goal is closed, the rest of your reply was skipped
+no changes                        nothing new; it comes only while a task is open
+user stopped all tasks            the user pressed stop: all tasks are closed, the rest of your reply was skipped
 Reply with command lines only, one per line, or with an empty reply when nothing should be done now. Each line runs the moment it is complete. No explanations.
 
 Commands (each line starts with the command word):
@@ -47,9 +47,9 @@ label X,Y [style title|headline|body|caption] : TEXT    platter X1,Y1,X2,Y2
 clear [ID]                             removes drawings; drawings show in your frames
 say [X,Y :] TEXT                       a caption to the user, centered under X,Y (default: bottom center); wraps at %[2]d pixels wide
 stop                                   ends what you are doing
-goal TEXT                              the goal you work on, a few words; the user sees it with a stop button. One at a time: a new goal replaces it
-note TEXT                              notes on the goal: exact wording, what is verified, next step
-done                                   the goal is reached; it and its notes go
+task #N TEXT                           opens task N (a short name you pick), or retitles it; TEXT a few words. The user sees the oldest open task with a stop button
+note #N TEXT                           notes on task N: exact wording, what is verified, next step
+done #N    dismiss #N                  task N is finished, or dropped; it and its notes go
 memorize TEXT                          a fact for the whole run
 recall QUERY                           search the run's earlier lines
 
@@ -60,7 +60,7 @@ Rules:
 - Speech arrives in pieces, often mid-sentence. Act as soon as the intent is clear; if a piece is not yet a clear request, reply empty and the next piece comes. If later words change the request, correct what you did (undo or redo as needed): acting on the first version and then correcting it is expected.
 - A frame right after your action may not show its effect yet: do not repeat an action until a later frame shows it failed.
 - To wait for something to appear, reply empty: a new frame comes when the screen changes.
-- For a task that needs more than one reply, set a goal. While a goal is open you get a message each time you are free, "no changes" when nothing happened: keep working toward it without waiting to be told, and write done the moment it is reached. Keep its notes current: old frames and lines leave your context.
+- For work that needs more than one reply, open a task. While any task is open you get a message each time you are free, "no changes" when nothing happened: keep working without waiting to be told, and write done #N the moment a task is finished. Keep its notes current: old frames and lines leave your context.
 
 Example. A message:
 tick +12.50
@@ -70,11 +70,11 @@ Your reply (actions first: every line before them delays them):
 click 256,40
 text weather in Paris
 press return
-goal weather in Paris
-note search sent; next: read the result, tell the user
+task #paris weather in Paris
+note #paris search sent; next: read the result, tell the user
 The next message brings ticks with did: lines and frames of the results. Your reply:
 say Paris: 12 C and cloudy
-done`, w/3, w*2/5, w, h, period)
+done #paris`, w/3, w*2/5, w, h, period)
 }
 
 // Group is one comma-separated group of numbers, X,Y or X1,Y1,X2,Y2; Rel when
@@ -90,12 +90,12 @@ type Cmd struct {
 	Verb   string
 	Groups []Group
 	Words  []string // other tokens: button, key, speed, style
-	Text   string   // the text of text, say, goal, note, memorize, recall, open; after " : " for write and label
+	Text   string   // the text of text, say, task, note, memorize, recall, open; after " : " for write and label
 	Style  overlay.Style
 }
 
 // textVerbs take the rest of the line as text.
-var textVerbs = map[string]bool{"text": true, "say": true, "goal": true, "memorize": true, "recall": true, "open": true, "note": true, "done": true}
+var textVerbs = map[string]bool{"text": true, "say": true, "task": true, "dismiss": true, "memorize": true, "recall": true, "open": true, "note": true, "done": true}
 
 // Parse reads one line.
 func Parse(line string) (Cmd, error) {
@@ -173,7 +173,7 @@ func group(t string) (Group, bool) {
 
 // Env is what the runner acts on besides input. Scale is screen points per
 // frame pixel. Changed returns a channel closed at the next frame. Memory runs
-// the verbs the loop owns: stop, goal, note, memorize, done, recall.
+// the verbs the loop owns: stop, task, note, memorize, done, recall.
 type Env struct {
 	Scale   float64
 	Overlay *overlay.Overlay
@@ -336,7 +336,7 @@ func Run(c Cmd, e *Env) error {
 			id = c.Words[0]
 		}
 		e.Overlay.Clear(id)
-	case "stop", "goal", "note", "memorize", "done", "recall":
+	case "stop", "task", "note", "memorize", "done", "dismiss", "recall":
 		return e.Memory(c)
 	default:
 		return draw(c, e)
