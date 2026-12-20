@@ -117,7 +117,7 @@ static const double penSpeed = 800; // points a second
 @end
 
 static NSImage *markImage; // the Mainplane mark
-static const double markY = 58, taskH = 34; // the mark's center and the task pill's height, from the top
+static const double markY = 58, taskH = 24, pillY = markY + 19; // the mark's center, the task pill's height, and the top of the pills under the mark
 
 // pill draws t in font f and color c on a dark rounded platter centered on
 // cx, wrapped at maxW, kept on screen; its top at y, or its bottom when up.
@@ -145,8 +145,8 @@ static void pill(NSString *t, NSFont *f, NSColor *c, double cx, double y, double
 		BOOL at = self.sayAt.x >= 0;
 		pill(self.say, [NSFont systemFontOfSize:18 weight:NSFontWeightMedium], NSColor.whiteColor, at ? self.sayAt.x : W / 2, at ? self.sayAt.y : H - 60, W * 0.4, !at, self.bounds.size);
 	}
-	// The top area: the stats over the mark; under it, tucked behind, the
-	// task pill (its own window) and the user's words while listening.
+	// The top area: the stats over the mark; under it the task pill (its own
+	// window) and the user's words while listening, each hugging its text.
 	double cx = W / 2;
 	if (self.stats.length) {
 		NSDictionary *at = @{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular], NSForegroundColorAttributeName: [NSColor colorWithWhite:0.42 alpha:1]};
@@ -160,8 +160,8 @@ static void pill(NSString *t, NSFont *f, NSColor *c, double cx, double y, double
 		if (t.length > 160) t = [@"…" stringByAppendingString:[t substringFromIndex:t.length - 160]];
 		NSDictionary *at = @{NSFontAttributeName: [NSFont systemFontOfSize:12], NSForegroundColorAttributeName: [NSColor colorWithWhite:0.43 alpha:1]};
 		NSSize sz = [t boundingRectWithSize:NSMakeSize(W * 0.3, 1e4) options:NSStringDrawingUsesLineFragmentOrigin attributes:at].size;
-		double top = self.task ? markY + 6 + taskH + 4 : markY + 6, pad = self.task ? 4 : 12; // tucked under the mark when no task pill is
-		NSRect b = NSMakeRect(cx - ceil(sz.width) / 2 - 10, top, ceil(sz.width) + 20, ceil(sz.height) + pad + 5);
+		double top = self.task ? pillY + taskH + 4 : pillY, pad = 4;
+		NSRect b = NSMakeRect(cx - ceil(sz.width) / 2 - 10, top, ceil(sz.width) + 20, ceil(sz.height) + 2 * pad);
 		[[NSColor colorWithWhite:1 alpha:0.96] setFill];
 		[[NSBezierPath bezierPathWithRoundedRect:b xRadius:MIN(b.size.height / 2, 12) yRadius:MIN(b.size.height / 2, 12)] fill];
 		[t drawWithRect:NSMakeRect(b.origin.x + 10, top + pad, ceil(sz.width), ceil(sz.height)) options:NSStringDrawingUsesLineFragmentOrigin attributes:at];
@@ -204,10 +204,11 @@ static NSDictionary *goalFont(void) {
 - (void)mouseDown:(NSEvent *)e { odTaskStop(); }
 - (void)drawRect:(NSRect)r {
 	NSRect b = self.bounds;
-	[[NSColor colorWithWhite:1 alpha:0.96] setFill]; // its top is tucked behind the mark
-	[[NSBezierPath bezierPathWithRoundedRect:b xRadius:12 yRadius:12] fill];
-	[self.task drawAtPoint:NSMakePoint(12, 13) withAttributes:goalFont()];
-	double cx = b.size.width - 18, cy = 21; // stop: a dark disc with a white square
+	[[NSColor colorWithWhite:1 alpha:0.96] setFill];
+	[[NSBezierPath bezierPathWithRoundedRect:b xRadius:b.size.height / 2 yRadius:b.size.height / 2] fill];
+	NSSize t = [self.task sizeWithAttributes:goalFont()];
+	[self.task drawAtPoint:NSMakePoint(12, (b.size.height - t.height) / 2) withAttributes:goalFont()];
+	double cx = b.size.width - 16, cy = b.size.height / 2; // stop: a dark disc with a white square
 	[[NSColor colorWithWhite:0.07 alpha:1] setFill];
 	[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 8, cy - 8, 16, 16)] fill];
 	[NSColor.whiteColor setFill];
@@ -307,7 +308,7 @@ void od_task(const char *c) {
 		taskView.task = t;
 		NSRect s = NSScreen.screens[0].frame;
 		double w = MAX(60, [t sizeWithAttributes:goalFont()].width + 46);
-		[taskPanel setFrame:NSMakeRect(s.origin.x + (s.size.width - w) / 2, NSMaxY(s) - markY - 6 - taskH, w, taskH) display:NO];
+		[taskPanel setFrame:NSMakeRect(s.origin.x + (s.size.width - w) / 2, NSMaxY(s) - pillY - taskH, w, taskH) display:NO];
 		taskView.frame = NSMakeRect(0, 0, w, taskH), taskView.needsDisplay = YES;
 		[taskPanel orderFrontRegardless];
 		[markPanel orderFrontRegardless];
