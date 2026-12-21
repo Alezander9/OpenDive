@@ -24,7 +24,7 @@ static void odToggleListen(void);
 @end
 @implementation StopView
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (void)mouseDown:(NSEvent *)e { odStop(); }
+- (void)mouseDown:(NSEvent *)e { if (CGEventGetIntegerValueField(e.CGEvent, kCGEventSourceUserData) != 0x0D17E) odStop(); } // not the model's own clicks (input_darwin.c mark)
 - (void)drawRect:(NSRect)r {
 	[[NSColor colorWithWhite:0.07 alpha:1] setFill];
 	[[NSBezierPath bezierPathWithOvalInRect:self.bounds] fill];
@@ -39,7 +39,6 @@ static void odToggleListen(void);
 @property NSPanel *typing;
 @property NSTextField *field;
 @property NSButton *mic;
-@property NSRunningApplication *prev;
 @end
 
 static Tray *tray;
@@ -66,7 +65,7 @@ static Tray *tray;
 - (void)openTyping {
 	double w = 340, h = 36;
 	if (!self.typing) {
-		self.typing = [[FieldPanel alloc] initWithContentRect:NSMakeRect(0, 0, w, h) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+		self.typing = [[FieldPanel alloc] initWithContentRect:NSMakeRect(0, 0, w, h) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO]; // takes keys while the user's app stays active (an accessory app may not be let to activate)
 		self.typing.opaque = NO, self.typing.backgroundColor = NSColor.clearColor, self.typing.hasShadow = YES;
 		self.typing.level = NSPopUpMenuWindowLevel + 1; // over the mark
 		self.typing.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
@@ -88,11 +87,8 @@ static Tray *tray;
 		[self show];
 		[bg addSubview:[[StopView alloc] initWithFrame:NSMakeRect(w - 32, 6, 24, 24)]];
 	}
-	NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-	if (front.processIdentifier != getpid()) self.prev = front;
 	NSRect s = NSScreen.screens[0].frame;
 	[self.typing setFrame:NSMakeRect(NSMidX(s) - w / 2, NSMaxY(s) - 58 - h / 2, w, h) display:NO]; // centered on the mark (overlay markY)
-	[NSApp activateIgnoringOtherApps:YES];
 	[self.typing makeKeyAndOrderFront:nil];
 	[self.typing makeFirstResponder:self.field];
 }
@@ -101,13 +97,11 @@ static Tray *tray;
 		NSString *t = self.field.stringValue;
 		self.field.stringValue = @"";
 		[self.typing orderOut:nil];
-		[self.prev activateWithOptions:0];
 		if (t.length) odTyped((char *)t.UTF8String);
 		return YES;
 	}
 	if (sel == @selector(cancelOperation:)) {
 		[self.typing orderOut:nil];
-		[self.prev activateWithOptions:0];
 		return YES;
 	}
 	return NO;

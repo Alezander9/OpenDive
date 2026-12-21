@@ -192,6 +192,9 @@ static void pill(NSString *t, NSFont *f, NSColor *c, double cx, double y, double
 @property NSString *task;
 @end
 
+// own is true for a click OpenDive itself posted (input_darwin.c mark): the model cannot see these
+// panels (left out of the capture), so its clicks that land on them must do nothing.
+static BOOL own(NSEvent *e) { return CGEventGetIntegerValueField(e.CGEvent, kCGEventSourceUserData) == 0x0D17E; }
 extern void odTaskStop(void);
 
 static NSDictionary *goalFont(void) {
@@ -201,7 +204,7 @@ static NSDictionary *goalFont(void) {
 @implementation TaskView
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (void)mouseDown:(NSEvent *)e { odTaskStop(); }
+- (void)mouseDown:(NSEvent *)e { if (!own(e)) odTaskStop(); }
 - (void)drawRect:(NSRect)r {
 	NSRect b = self.bounds;
 	[[NSColor colorWithWhite:1 alpha:0.96] setFill];
@@ -225,8 +228,8 @@ extern void odMarkClick(int menu);
 
 @implementation MarkView
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (void)mouseDown:(NSEvent *)e { odMarkClick((e.modifierFlags & NSEventModifierFlagControl) != 0); }
-- (void)rightMouseDown:(NSEvent *)e { odMarkClick(1); }
+- (void)mouseDown:(NSEvent *)e { if (!own(e)) odMarkClick((e.modifierFlags & NSEventModifierFlagControl) != 0); }
+- (void)rightMouseDown:(NSEvent *)e { if (!own(e)) odMarkClick(1); }
 @end
 
 static NSPanel *inkPanel, *hudPanel, *taskPanel, *markPanel;
