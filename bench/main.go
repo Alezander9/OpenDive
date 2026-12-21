@@ -1,6 +1,6 @@
-// Command bench runs the api-skydive fixture trials against opendive and
-// prints each trial and the medians. The fixture (cu-latency fixture/server.py)
-// must be open in a browser tab on this Mac.
+// Command bench runs the fixture trials against opendive and prints each
+// trial and the medians. Start the fixture first (python3 bench/fixture/server.py)
+// and open http://127.0.0.1:8765 in a browser tab on this machine.
 //
 //	go run ./bench [-n 16] [-tasks button,appear,form,correct] -- <opendive flags>
 //

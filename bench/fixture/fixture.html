@@ -1,0 +1,85 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>CU Fixture</title>
+<style>
+html,body{margin:0;height:100%;font-family:-apple-system,Helvetica,sans-serif;background:#f4f4f2;overflow:hidden}
+#stage{position:absolute;inset:0}
+#status{position:absolute;left:16px;top:10px;font-size:20px;color:#444}
+button.b{position:absolute;width:150px;height:56px;font-size:22px;border-radius:10px;border:2px solid #557;background:#fff}
+#go{position:absolute;width:90px;height:90px;border-radius:50%;background:#e11;color:#fff;font:bold 28px sans-serif;display:flex;align-items:center;justify-content:center}
+form{position:absolute;left:300px;top:220px;font-size:24px}
+form input{font-size:24px;width:320px;padding:6px}
+form button{font-size:24px;margin-left:12px;padding:6px 18px}
+</style></head>
+<body><div id="stage"></div><div id="status">Ready</div>
+<script>
+const now = () => performance.timeOrigin + performance.now();  // epoch ms, same clock as the Mac
+let cur = {seq: 0}, lastMove = 0, moveCount = 0, anim = null;
+const stage = document.getElementById('stage'), status = document.getElementById('status');
+function log(type, extra = {}) {
+  fetch('/log', {method: 'POST', body: JSON.stringify({type, seq: cur.seq, task: cur.task, t: now() / 1000, ...extra})});
+}
+function rng(seed) { return () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }; }
+// Log when a change is actually on screen: the frame after the DOM change is presented.
+function shown(what, extra = {}) { requestAnimationFrame(() => requestAnimationFrame(() => log('shown', {what, ...extra}))); }
+let busyT = null;  // params.busy = ms period of a changing counter (a busy screen)
+function busy(ms) { const d = document.createElement('div'); d.style.cssText = 'position:absolute;right:20px;bottom:20px;font:20px monospace;color:#555'; stage.appendChild(d); let n = 0; busyT = setInterval(() => { d.textContent = 'tick ' + (n++); }, ms); }
+function clear() { if (anim) cancelAnimationFrame(anim); anim = null; if (busyT) clearInterval(busyT); busyT = null; stage.innerHTML = ''; }
+
+const FRUIT = ['Apple','Banana','Cherry','Grape','Lemon','Mango','Melon','Orange','Peach','Pear','Plum','Kiwi'];
+const tasks = {
+  idle(p) { status.textContent = p.text || 'Ready'; shown('idle'); },
+  button(p) {  // 12 labeled buttons at seeded positions; the target is only in the instruction
+    status.textContent = 'Buttons'; const r = rng(p.seed || 1); const used = [];
+    FRUIT.forEach((f, i) => {
+      const b = document.createElement('button'); b.className = 'b'; b.textContent = f;
+      let x, y; do { x = 40 + Math.floor(r() * 6) * 190; y = 80 + Math.floor(r() * 7) * 90; } while (used.includes(x + ',' + y));
+      used.push(x + ',' + y); b.style.left = x + 'px'; b.style.top = y + 'px';
+      b.onclick = (e) => { log('click', {label: f, correct: f === p.target, x: e.screenX, y: e.screenY}); status.textContent = 'Clicked ' + f; };
+      stage.appendChild(b);
+    });
+    shown('buttons');
+  },
+  form(p) {
+    status.textContent = 'Form';
+    stage.innerHTML = '<form onsubmit="return false"><label>Name <input id="name" autocomplete="off"></label><button id="sub">Submit</button></form>';
+    const inp = document.getElementById('name');
+    inp.onfocus = () => log('focus');
+    inp.oninput = () => log('input', {len: inp.value.length});
+    document.getElementById('sub').onclick = () => { log('submit', {value: inp.value, correct: inp.value === p.value}); status.textContent = 'Submitted: ' + inp.value; };
+    shown('form');
+  },
+  appear(p) {  // a red GO circle appears after p.delay ms at p.x,p.y (CSS px in the page)
+    status.textContent = 'Wait for GO';
+    stage.onclick = (e) => { if (e.target === stage) log('miss', {x: e.clientX, y: e.clientY}); };
+    setTimeout(() => {
+      const g = document.createElement('div'); g.id = 'go'; g.textContent = 'GO';
+      g.style.left = p.x + 'px'; g.style.top = p.y + 'px';
+      g.onclick = (e) => { e.stopPropagation(); log('click', {label: 'GO', correct: true}); g.remove(); status.textContent = 'Clicked GO'; };
+      stage.appendChild(g); shown('go', {x: p.x, y: p.y});
+    }, p.delay || 0);
+  },
+  move(p) {  // GO circle moves right at p.speed px/s from p.x
+    status.textContent = 'Click the moving GO';
+    const g = document.createElement('div'); g.id = 'go'; g.textContent = 'GO'; stage.appendChild(g);
+    const t0 = now(); let x = p.x;
+    const step = () => { x = p.x + (now() - t0) / 1000 * p.speed; if (x > 1100) x = p.x; g.style.left = x + 'px'; g.style.top = p.y + 'px'; anim = requestAnimationFrame(step); };
+    step(); shown('move');
+    g.onclick = (e) => { e.stopPropagation(); log('click', {label: 'GO', correct: true, x: Math.round(x)}); };
+    stage.onclick = (e) => { if (e.target === stage) log('miss', {x: e.clientX, gox: Math.round(x)}); };
+  },
+};
+addEventListener('pointermove', (e) => {
+  const t = now(); moveCount++;
+  if (moveCount === 1 || t - lastMove > 100) { lastMove = t; log('move', {x: e.screenX, y: e.screenY, n: moveCount}); }
+});
+addEventListener('pointerdown', (e) => log('down', {x: e.screenX, y: e.screenY}));
+addEventListener('keydown', (e) => log('key', {key: e.key.length === 1 ? 'char' : e.key}));
+async function poll() {
+  try {
+    const c = await (await fetch('/cmd')).json();
+    if (c.seq !== cur.seq) { cur = c; moveCount = 0; clear(); stage.onclick = null; log('task_start'); (tasks[c.task] || tasks.idle)(c.params || {}); if (c.params && c.params.busy) busy(c.params.busy); }
+  } catch (e) {}
+  setTimeout(poll, 20);
+}
+poll();
+</script></body></html>
