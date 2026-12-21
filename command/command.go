@@ -27,7 +27,7 @@ no changes                        nothing new; it comes only while a task is ope
 user stopped all tasks            the user pressed stop: all tasks are closed, the rest of your reply was skipped
 sh exit N: CMD                    a sh command ended; its output follows (at most 2000 characters)
 context left N of M tokens        first in each message; at 0 the context starts fresh
-Reply with command lines only, one per line, or with an empty reply when nothing should be done now. Each line runs the moment it is complete. No explanations.
+Reply with command lines only, one per line, or with an empty reply (no text at all, not a placeholder such as "(empty)") when nothing should be done now. Each line runs the moment it is complete. No explanations.
 
 Commands (each line starts with the command word):
 move X,Y
