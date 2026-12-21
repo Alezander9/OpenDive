@@ -132,9 +132,15 @@ func (m *Model) Send(ctx context.Context, parts []Part, line func(string)) (Repl
 	// An empty reply is no assistant turn: on OpenAI's socket the provider
 	// would merge the next tick's input into this one and lose the chain. A
 	// newline keeps the turn. Other vendors take the whole context each time,
-	// and Anthropic refuses a blank text.
-	if m.p.Socket && !slices.ContainsFunc(out, func(r statefile.Record) bool { return r.Kind == statefile.Text }) {
-		m.add(statefile.Text, "text/plain", []byte("\n"))
+	// and Anthropic refuses a blank text. Claude Code drops a turn of thinking
+	// alone from its transcript, so the next request could not resume there and
+	// would fail: such a turn is dropped here too.
+	if !slices.ContainsFunc(out, func(r statefile.Record) bool { return r.Kind == statefile.Text }) {
+		if m.p.Socket {
+			m.add(statefile.Text, "text/plain", []byte("\n"))
+		} else if m.p.Envelope.Name() == "claude-code" {
+			out = nil
+		}
 	}
 	for _, rec := range out {
 		rec.N = len(m.req.Context) + 1
