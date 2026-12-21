@@ -171,6 +171,7 @@ static void *spaceWatch(void *arg) {
 void od_tray_run(void) {
 	[NSApplication sharedApplication];
 	NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+	[NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n) { odQuit(); }]; // a quit from macOS (logout, quit event) takes the same clean path
 	tray = [Tray new];
 	tray.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
 	NSMenu *m = [NSMenu new];

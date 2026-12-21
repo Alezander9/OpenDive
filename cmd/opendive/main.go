@@ -97,12 +97,13 @@ func main() {
 
 	var loop *tick.Loop
 	var ov *overlay.Overlay
+	lis, mute := listen(&loop, &ov, strings.Split(*words, ","))
 	tray.Run(tray.Menu{
 		Type:   func(s string) { loop.Typed(s) },
 		Stop:   func() { loop.StopTasks() },
-		Listen: listen(&loop, &ov, strings.Split(*words, ",")),
+		Listen: lis,
 		Clear:  func() { ov.Clear("") },
-		Quit:   func() { os.Exit(0) },
+		Quit:   func() { mute(); os.Exit(0) }, // the mic first: exit while the audio thread is in the VAD aborts (Ort::Exception)
 	}, func() {
 		if !tray.Grants() {
 			fail(fmt.Errorf("missing permissions"))
@@ -152,9 +153,17 @@ func main() {
 
 // listen turns speech on and off from the tray, off the main thread: the
 // first start can take a while.
-func listen(loop **tick.Loop, ov **overlay.Overlay, words []string) func(bool) {
+func listen(loop **tick.Loop, ov **overlay.Overlay, words []string) (set func(bool), mute func()) {
 	var mu sync.Mutex
 	var stop func()
+	mute = func() { // at once, for quit
+		mu.Lock()
+		defer mu.Unlock()
+		if stop != nil {
+			stop()
+			stop = nil
+		}
+	}
 	return func(on bool) {
 		go func() {
 			mu.Lock()
@@ -174,7 +183,7 @@ func listen(loop **tick.Loop, ov **overlay.Overlay, words []string) func(bool) {
 				fmt.Fprintln(os.Stderr, "opendive:", err)
 			}
 		}()
-	}
+	}, mute
 }
 
 // config reads ~/.opendive/config: lines "NAME VALUE" set the default of flag
