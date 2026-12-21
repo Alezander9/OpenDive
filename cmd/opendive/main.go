@@ -13,10 +13,12 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mainplane-ai/mainplane/pkg/catalog"
@@ -104,12 +106,27 @@ func main() {
 	var loop *tick.Loop
 	var ov *overlay.Overlay
 	lis, mute := listen(&loop, &ov, strings.Split(*words, ","))
+	quit := func() { // the mic before the exit: an exit while the audio thread is in the VAD aborts (Ort::Exception)
+		command.QuitShells()
+		mute()
+		os.Exit(0)
+	}
+	go func() {
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+		if !signal.Ignored(syscall.SIGHUP) { // nohup
+			signal.Notify(c, syscall.SIGHUP)
+		}
+		<-c
+		signal.Reset() // a second ctrl+c ends OpenDive at once
+		quit()
+	}()
 	tray.Run(tray.Menu{
 		Type:   func(s string) { loop.Typed(s) },
 		Stop:   func() { loop.StopTasks() },
 		Listen: lis,
 		Clear:  func() { ov.Clear("") },
-		Quit:   func() { mute(); os.Exit(0) }, // the mic first: exit while the audio thread is in the VAD aborts (Ort::Exception)
+		Quit:   quit,
 	}, func() {
 		if !tray.Grants() {
 			fail(fmt.Errorf("missing permissions"))

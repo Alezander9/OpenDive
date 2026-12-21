@@ -21,6 +21,8 @@ var (
 	shMu   sync.Mutex
 	shStop = map[int]context.CancelFunc{}
 	shN    int
+	shRun  sync.WaitGroup
+	shQuit bool
 )
 
 // sh starts a one-line command or a block ("<<", its lines, "end") and
@@ -38,17 +40,24 @@ func sh(c Cmd, e *Env) error {
 	cmd := shell(ctx, script)
 	out := &capped{}
 	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Start(); err != nil {
+	shMu.Lock()
+	err := errors.New("OpenDive is quitting")
+	if !shQuit {
+		err = cmd.Start()
+	}
+	if err != nil {
+		shMu.Unlock()
 		cancel()
 		return err
 	}
-	shMu.Lock()
 	shN++
 	key := shN
 	shStop[key] = cancel
+	shRun.Add(1)
 	shMu.Unlock()
 	go func() {
 		cmd.Wait()
+		shRun.Done()
 		shMu.Lock()
 		delete(shStop, key)
 		shMu.Unlock()
@@ -80,6 +89,17 @@ func StopShells() {
 	for _, cancel := range shStop {
 		cancel()
 	}
+}
+
+// QuitShells is StopShells for good: no sh command starts after it, and it
+// returns when they have ended (at most shell's WaitDelay), so that none
+// outlives OpenDive.
+func QuitShells() {
+	shMu.Lock()
+	shQuit = true
+	shMu.Unlock()
+	StopShells()
+	shRun.Wait()
 }
 
 // clip keeps the head and the tail of a long output.
