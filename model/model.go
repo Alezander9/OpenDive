@@ -154,16 +154,30 @@ func (m *Model) USD(u statefile.Usage) float64 {
 	return (float64(u.Input)*c.Input + float64(u.CacheRead)*c.CacheRead + float64(u.CacheWrite)*c.CacheWrite + float64(u.Output)*c.Output) / 1e6
 }
 
+// own are the models OpenDive offers that the catalog does not have.
+var own = map[string]catalog.Preset{
+	"google/gemini-4-hydrogen": {
+		Name: "Gemini 4 Hydrogen", Provider: "google", Model: "gemini-4-hydrogen",
+		Params:   map[string]json.RawMessage{},
+		Cost:     catalog.Cost{Input: 1.5, Output: 7.5, CacheRead: 0.075},
+		Settings: []catalog.Setting{{Name: "effort", Values: []catalog.Value{{Name: "low", Params: map[string]json.RawMessage{"generationConfig": json.RawMessage(`{"thinkingConfig":{"thinkingLevel":"low"}}`)}}}}},
+	},
+}
+
 // Open finds id, a preset of the Mainplane catalog such as
-// "anthropic/claude-haiku-5-5", and builds its provider: a subscription with
-// its login in logins/<provider>, any other with key(provider).
+// "anthropic/claude-haiku-5-5" or one of own, and builds its provider: a
+// subscription with its login in logins/<provider>, any other with
+// key(provider).
 func Open(ctx context.Context, id string, key func(provider string) string, logins string) (provider.Provider, catalog.Preset, error) {
 	var p provider.Provider
 	cat, err := catalog.Fetch(ctx)
 	if err != nil {
 		return p, catalog.Preset{}, err
 	}
-	pr, ok := cat.Presets[id]
+	pr, ok := own[id]
+	if !ok {
+		pr, ok = cat.Presets[id]
+	}
 	if !ok {
 		return p, pr, fmt.Errorf("model %s is not in the catalog %s; models: %s", id, catalog.URL, strings.Join(cat.Groups[catalog.SelfHosted], " "))
 	}

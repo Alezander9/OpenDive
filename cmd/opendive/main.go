@@ -68,7 +68,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "opendive: logged in to", os.Args[2])
 		return
 	}
-	modelName := flag.String("model", "openai/gpt-6.1-terra", "a model of the Mainplane catalog, provider/model")
+	modelName := flag.String("model", "openai/gpt-6.1-terra", "a model of the Mainplane catalog, or google/gemini-4-hydrogen")
 	tier := flag.String("tier", "fast", "OpenAI service tier")
 	effort := flag.String("effort", "", "reasoning effort (default: the lowest the model has)")
 	width := flag.Int("width", 512, "frame width in pixels")
