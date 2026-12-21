@@ -5,17 +5,21 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/mainplane-ai/mainplane/pkg/catalog"
 	"github.com/mainplane-ai/mainplane/pkg/provider"
 
 	"github.com/Alezander9/OpenDive/capture"
@@ -42,26 +46,37 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "setkey" {
+		id := "openai"
+		if len(os.Args) > 2 {
+			id = os.Args[2]
+		}
 		b, err := io.ReadAll(os.Stdin)
 		if err == nil {
-			err = setKey(strings.TrimSpace(string(b)))
+			err = setKey(id, strings.TrimSpace(string(b)))
 		}
 		if err != nil {
 			fail(err)
 		}
-		fmt.Fprintln(os.Stderr, "opendive: key saved")
+		fmt.Fprintln(os.Stderr, "opendive: key saved for", id)
 		return
 	}
-	modelName := flag.String("model", "gpt-6.1-terra", "OpenAI model")
-	tier := flag.String("tier", "fast", "service tier")
-	effort := flag.String("effort", "none", "reasoning effort")
+	logins := filepath.Join(home, ".opendive", "login")
+	if len(os.Args) > 2 && os.Args[1] == "login" {
+		if err := login(os.Args[2], logins); err != nil {
+			fail(err)
+		}
+		fmt.Fprintln(os.Stderr, "opendive: logged in to", os.Args[2])
+		return
+	}
+	modelName := flag.String("model", "openai/gpt-6.1-terra", "a model of the Mainplane catalog, provider/model")
+	tier := flag.String("tier", "fast", "OpenAI service tier")
+	effort := flag.String("effort", "", "reasoning effort (default: the lowest the model has)")
 	width := flag.Int("width", 512, "frame width in pixels")
 	fps := flag.Int("fps", 30, "most frames a second")
-	keyFile := flag.String("key", "", "file with the OpenAI key (default $OPENAI_API_KEY)")
+	keyFile := flag.String("key", "", "file with the provider's key (default: the one setkey saved)")
 	period := flag.Duration("tick", 250*time.Millisecond, "the length of a tick")
 	ctxCap := flag.Int("cap", 32000, "rebuild the context past this many tokens")
 	maxUSD := flag.Float64("maxusd", 5, "stop when the run has spent this much")
-	chatgpt := flag.String("chatgpt", "", "use the ChatGPT plan: a dir with the login's chatgpt.json, instead of a key")
 	listenOn := flag.Bool("listen", false, "start with listening on")
 	words := flag.String("words", "", "comma-separated names and words that speech should expect")
 	configKey := config(filepath.Join(home, ".opendive", "config"))
@@ -70,30 +85,21 @@ func main() {
 		return
 	}
 
-	key := os.Getenv("OPENAI_API_KEY")
-	if *keyFile != "" {
+	key := func(id string) string {
+		if *keyFile == "" {
+			return cmp.Or(configKey, storedKey(id))
+		}
 		b, err := os.ReadFile(*keyFile)
 		if err != nil {
 			fail(err)
 		}
-		key = strings.TrimSpace(string(b))
+		return strings.TrimSpace(string(b))
 	}
-	if key == "" {
-		key = configKey
+	p, preset, err := model.Open(context.Background(), *modelName, key, logins)
+	if err != nil {
+		fail(err)
 	}
-	if key == "" {
-		key = storedKey()
-	}
-	if key == "" && *chatgpt == "" {
-		fail(fmt.Errorf("no OpenAI key: run opendive setkey < FILE, or set OPENAI_API_KEY, -key FILE or openai_key in ~/.opendive/config"))
-	}
-	params := map[string]json.RawMessage{
-		"reasoning":         json.RawMessage(fmt.Sprintf(`{"effort":%q}`, *effort)),
-		"max_output_tokens": json.RawMessage(`256`),
-	}
-	if *tier != "default" {
-		params["service_tier"] = json.RawMessage(fmt.Sprintf("%q", *tier))
-	}
+	params, cost := params(preset, *effort, *tier)
 
 	var loop *tick.Loop
 	var ov *overlay.Overlay
@@ -124,11 +130,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "opendive: logging to", lg.Path)
 		fmt.Fprintln(os.Stderr, "opendive: ctrl+space types, esc esc stops; quit with ctrl+c here, "+trayMenu+", or a right-click on the mark")
 		h := *width * int(sh) / int(sw)
-		p := provider.OpenAI("", key)
-		if *chatgpt != "" {
-			p = provider.ChatGPT("", *chatgpt)
-		}
-		m := model.New(p, *modelName, params, command.Prompt(*width, h, *period))
+		m := model.New(p, preset.Model, params, cost, command.Prompt(*width, h, *period))
 		env := &command.Env{Scale: sw / float64(*width), Overlay: ov}
 		loop = tick.New(m, lg, env, ov.Thinking, *maxUSD)
 		loop.Cap, loop.Period = *ctxCap, *period
@@ -187,7 +189,7 @@ func listen(loop **tick.Loop, ov **overlay.Overlay, words []string) (set func(bo
 }
 
 // config reads ~/.opendive/config: lines "NAME VALUE" set the default of flag
-// NAME, and "openai_key KEY" is the key; # starts a comment.
+// NAME, and "key KEY" is the key of the model's provider; # starts a comment.
 func config(path string) (key string) {
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -201,7 +203,7 @@ func config(path string) (key string) {
 		val = strings.TrimSpace(val)
 		switch {
 		case name == "" || strings.HasPrefix(name, "#"):
-		case name == "openai_key":
+		case name == "key":
 			key = val
 		default:
 			if err := flag.Set(name, val); err != nil {
@@ -212,6 +214,48 @@ func config(path string) (key string) {
 	return key
 }
 
+// params are the preset's at the effort named, or the lowest it has, and at
+// the service tier on OpenAI, whose fast and priority tiers cost twice as much.
+func params(pr catalog.Preset, effort, tier string) (map[string]json.RawMessage, catalog.Cost) {
+	out, cost := maps.Clone(pr.Params), pr.Cost
+	for _, s := range pr.Settings {
+		if s.Name != "effort" {
+			continue
+		}
+		i := slices.IndexFunc(s.Values, func(v catalog.Value) bool { return v.Name == effort })
+		if effort == "" {
+			i = 0
+		}
+		if i < 0 {
+			fail(fmt.Errorf("%s has no effort %s", pr.Name, effort))
+		}
+		maps.Copy(out, s.Values[i].Params)
+	}
+	if pr.Provider == "openai" && tier != "default" {
+		out["service_tier"] = json.RawMessage(fmt.Sprintf("%q", tier))
+		cost = catalog.Cost{Input: cost.Input * 2, Output: cost.Output * 2, CacheRead: cost.CacheRead * 2, CacheWrite: cost.CacheWrite * 2}
+	}
+	return out, cost
+}
+
+// login signs in to a subscription: it prints what to open and reads the
+// paste from stdin.
+func login(id, logins string) error {
+	paste := make(chan string)
+	go func() {
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			paste <- strings.TrimSpace(sc.Text())
+		}
+	}()
+	return model.Login(context.Background(), id, logins, func(p provider.Prompt) {
+		fmt.Fprintln(os.Stderr, p.Text)
+		fmt.Fprintln(os.Stderr, p.URL)
+		if p.Code != "" {
+			fmt.Fprintln(os.Stderr, "code:", p.Code)
+		}
+	}, paste)
+}
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "opendive:", err)
 	os.Exit(1)

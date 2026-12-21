@@ -6,5 +6,7 @@ github.com/k2-fsa/sherpa-onnx-go-windows v1.13.8 h1:PjALQ7qHH6wmGyVeHMhGESh+EAtC
 github.com/k2-fsa/sherpa-onnx-go-windows v1.13.8/go.mod h1:5AX7TU8+P/gInjglY1ijtWUM2b8iyR0QX4yEngzMe64=
 github.com/mainplane-ai/mainplane v0.6.12-0.20261218214012-9e4324360572 h1:xYQU7Fu/2tggXJSGfZyC8JmX75gtHo+8L29m03/chlo=
 github.com/mainplane-ai/mainplane v0.6.12-0.20261218214012-9e4324360572/go.mod h1:ALHucBIuypsTVMwnN2Fkeu0ELVCsZnYagWZqwfb/YQ4=
+github.com/mainplane-ai/mainplane v0.6.14-0.20261221180833-920d56a0ec50 h1:3G8KJN5PPQAHM79Jhk7RSf1kko4rWyeAKBD7tRWI7Ms=
+github.com/mainplane-ai/mainplane v0.6.14-0.20261221180833-920d56a0ec50/go.mod h1:C+1t6ha2WomHRfB8zDDGRve7+4/oBViIBnp4F16jtgU=
 golang.org/x/image v0.45.0 h1:FMb1nTbH5H9vF55SriQHgFw5GnNL9Jg6L25BwXKzhB0=
 golang.org/x/image v0.45.0/go.mod h1:n62x/7RqlwXDvGsSU4u6IUTUf6KghUZ9Bt7cG/T9Fx4=

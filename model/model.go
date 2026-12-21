@@ -5,17 +5,24 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/mainplane-ai/mainplane/pkg/catalog"
 	"github.com/mainplane-ai/mainplane/pkg/provider"
 	"github.com/mainplane-ai/mainplane/pkg/statefile"
 )
 
 type Model struct {
+	Cost catalog.Cost // USD per million tokens
 	p    provider.Provider
 	conn provider.Conn
 	req  provider.Request
@@ -23,8 +30,8 @@ type Model struct {
 
 // New starts a context with instructions. params are the vendor's request
 // fields, such as the service tier and reasoning effort.
-func New(p provider.Provider, model string, params map[string]json.RawMessage, instructions string) *Model {
-	m := &Model{p: p, req: provider.Request{Model: model, Key: "opendive-" + statefile.NewID(), Params: params}}
+func New(p provider.Provider, model string, params map[string]json.RawMessage, cost catalog.Cost, instructions string) *Model {
+	m := &Model{Cost: cost, p: p, req: provider.Request{Model: model, Key: "opendive-" + statefile.NewID(), Params: params}}
 	m.add(statefile.System, "text/plain", []byte(instructions))
 	// A record that is not System ends the instructions; the provider skips Start.
 	m.add(statefile.Start, "", nil)
@@ -110,9 +117,23 @@ func (m *Model) Send(ctx context.Context, parts []Part, line func(string)) (Repl
 	if l := strings.TrimSpace(buf.String()); l != "" {
 		line(l)
 	}
-	// An empty reply is no assistant turn: the provider would merge the next
-	// tick's input into this one and lose the chain. A newline keeps the turn.
-	if !slices.ContainsFunc(out, func(r statefile.Record) bool { return r.Kind == statefile.Text }) {
+	// claude-code streams no text: its lines come with the whole reply.
+	streamed := !r.First.IsZero()
+	for _, rec := range out {
+		if !streamed && rec.Kind == statefile.Text {
+			r.First = time.Now()
+			for _, l := range strings.Split(string(rec.Body), "\n") {
+				if l = strings.TrimSpace(l); l != "" {
+					line(l)
+				}
+			}
+		}
+	}
+	// An empty reply is no assistant turn: on OpenAI's socket the provider
+	// would merge the next tick's input into this one and lose the chain. A
+	// newline keeps the turn. Other vendors take the whole context each time,
+	// and Anthropic refuses a blank text.
+	if m.p.Socket && !slices.ContainsFunc(out, func(r statefile.Record) bool { return r.Kind == statefile.Text }) {
 		m.add(statefile.Text, "text/plain", []byte("\n"))
 	}
 	for _, rec := range out {
@@ -127,8 +148,54 @@ func (m *Model) Send(ctx context.Context, parts []Part, line func(string)) (Repl
 	return r, nil
 }
 
-// USD is a reply's cost at GPT-6.1 Terra fast-tier prices per million
-// tokens: $2 input, $0.10 cached, $2.50 cache write, $10 output.
-func USD(u statefile.Usage) float64 {
-	return (float64(u.Input)*2 + float64(u.CacheRead)*0.10 + float64(u.CacheWrite)*2.50 + float64(u.Output)*10) / 1e6
+// USD is a reply's cost at the preset's prices.
+func (m *Model) USD(u statefile.Usage) float64 {
+	c := m.Cost
+	return (float64(u.Input)*c.Input + float64(u.CacheRead)*c.CacheRead + float64(u.CacheWrite)*c.CacheWrite + float64(u.Output)*c.Output) / 1e6
+}
+
+// Open finds id, a preset of the Mainplane catalog such as
+// "anthropic/claude-haiku-5-5", and builds its provider: a subscription with
+// its login in logins/<provider>, any other with key(provider).
+func Open(ctx context.Context, id string, key func(provider string) string, logins string) (provider.Provider, catalog.Preset, error) {
+	var p provider.Provider
+	cat, err := catalog.Fetch(ctx)
+	if err != nil {
+		return p, catalog.Preset{}, err
+	}
+	pr, ok := cat.Presets[id]
+	if !ok {
+		return p, pr, fmt.Errorf("model %s is not in the catalog %s; models: %s", id, catalog.URL, strings.Join(cat.Groups[catalog.SelfHosted], " "))
+	}
+	c := cat.Providers[pr.Provider]
+	cfg := provider.Config{URL: c.URL, Region: os.Getenv("AWS_REGION"), Dir: filepath.Join(logins, pr.Provider)}
+	if _, login := provider.Logins[c.Shape]; login {
+		if _, err := os.Stat(cfg.Dir); err != nil {
+			return p, pr, fmt.Errorf("no %s login: run opendive login %s", pr.Provider, pr.Provider)
+		}
+	} else if cfg.Key = key(pr.Provider); cfg.Key == "" {
+		return p, pr, fmt.Errorf("no %s key: run opendive setkey %s < FILE, or pass -key FILE", pr.Provider, pr.Provider)
+	}
+	p = provider.Shapes[c.Shape](cfg)
+	p.Session = cmp.Or(c.Session, p.Session)
+	return p, pr, nil
+}
+
+// Login signs in to the subscription of provider id into logins/<id>, the
+// way the Mainplane harness does: show tells the user what to open, and paste
+// gets what they paste back.
+func Login(ctx context.Context, id, logins string, show func(provider.Prompt), paste <-chan string) error {
+	cat, err := catalog.Fetch(ctx)
+	if err != nil {
+		return err
+	}
+	login, ok := provider.Logins[cat.Providers[id].Shape]
+	if !ok {
+		return fmt.Errorf("%s has no login; logins: %s", id, strings.Join(slices.Sorted(maps.Keys(provider.Logins)), " "))
+	}
+	dir := filepath.Join(logins, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return login(ctx, dir, show, paste)
 }

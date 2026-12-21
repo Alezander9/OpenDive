@@ -277,7 +277,7 @@ func (l *Loop) send(ctx context.Context, q []*Processed) {
 		rec.Err = err.Error()
 	}
 	u := r.Usage
-	rec.Input, rec.Cached, rec.Output, rec.USD = u.Input+u.CacheWrite, u.CacheRead, u.Output, model.USD(u)
+	rec.Input, rec.Cached, rec.Output, rec.USD = u.Input+u.CacheWrite, u.CacheRead, u.Output, l.Model.USD(u)
 	l.tokens = rec.Input + rec.Cached + rec.Output
 	l.spent += rec.USD
 	mu.Lock()

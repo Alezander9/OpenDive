@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/k2-fsa/sherpa-onnx-go-macos v1.13.8
-	github.com/mainplane-ai/mainplane v0.6.12-0.20261218214012-9e4324360572
+	github.com/mainplane-ai/mainplane v0.6.14-0.20261221180833-920d56a0ec50
 )
 
 require (
