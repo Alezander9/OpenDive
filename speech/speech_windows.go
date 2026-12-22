@@ -160,11 +160,17 @@ func take(h, ev uintptr, hdrs []waveHdr, pcm chan<- []int16, quit <-chan struct{
 }
 
 // hear gates the mic audio and runs the recognizer on speech. A stream goes on
-// across pauses, because a new one misses the first words it gets; after 5 s
-// without speech a new one costs nothing, and one for ever gets worse.
+// across pauses, because one for each utterance costs words, and one for ever
+// gets worse: a new one starts after 5 s without speech.
 func hear(pcm <-chan []int16, f func(Words), quit, done chan struct{}) {
 	defer close(done)
-	s := sherpa.NewOnlineStream(rec)
+	silence := make([]float32, rate*tail/1000)
+	fresh := func() *sherpa.OnlineStream {
+		s := sherpa.NewOnlineStream(rec)
+		s.AcceptWaveform(rate, silence) // without it, it often misses the first word
+		return s
+	}
+	s := fresh()
 	defer func() { sherpa.DeleteOnlineStream(s) }()
 	given, last := 0, "" // given is the length of the text in finals
 	quiet := 0           // samples since the last speech
@@ -184,7 +190,7 @@ func hear(pcm <-chan []int16, f func(Words), quit, done chan struct{}) {
 		if len(feed) == 0 {
 			if quiet += len(b); quiet >= 5*rate && given > 0 {
 				sherpa.DeleteOnlineStream(s)
-				s, given = sherpa.NewOnlineStream(rec), 0
+				s, given = fresh(), 0
 			}
 			continue
 		}
@@ -196,7 +202,7 @@ func hear(pcm <-chan []int16, f func(Words), quit, done chan struct{}) {
 		}
 		if end {
 			at := time.Now().Add(-hang - time.Duration(len(pcm))*bufLen*time.Second/rate)
-			s.AcceptWaveform(rate, make([]float32, rate*tail/1000)) // silence pushes the last chunk through
+			s.AcceptWaveform(rate, silence) // pushes the last chunk through
 			all := decode()
 			if t := phrase(all[given:]); t != "" {
 				f(Words{At: at, Text: t, Final: true})
