@@ -430,6 +430,10 @@ func Foreground(h uintptr) {
 
 var onUser = make(chan string, 64)
 
+// OnOwn, set before Watch, is called with true before Windows delivers a mouse
+// event of ours that follows one of the user's, and with false the other way round.
+var OnOwn func(own bool)
+
 // Watch calls f, from its own goroutine, for each mouse or key event the user
 // makes; our own events are not reported. kind is click, move, key, escape or scroll.
 func Watch(f func(kind string)) {
@@ -446,11 +450,17 @@ func Watch(f func(kind string)) {
 			default: // a burst of moves: drop
 			}
 		}
+		var last bool
 		mouseHook := syscall.NewCallback(func(code int32, msg, l uintptr) uintptr {
-			if code >= 0 && (*struct {
+			own := (*struct {
 				x, y, data, flags, time uint32
 				extra                   uintptr
-			})(unsafe.Pointer(l)).extra != mark {
+			})(unsafe.Pointer(l)).extra == mark
+			if code >= 0 && own != last {
+				last = own
+				OnOwn(own)
+			}
+			if code >= 0 && !own {
 				switch msg {
 				case 0x201, 0x204, 0x207:
 					report("click")

@@ -291,6 +291,24 @@ void od_overlay_init(const char *svg) {
 	});
 }
 
+// od_pass_click lets a press of ours at x,y fall through the task pill and the
+// mark to the app below, until its release: the model cannot see them, so its
+// clicks are not for them.
+void od_pass_click(double x, double y, int down) {
+	void (^pass)(BOOL) = ^(BOOL on) { taskPanel.ignoresMouseEvents = on, markPanel.ignoresMouseEvents = on; };
+	if (!down) {
+		dispatch_async(dispatch_get_main_queue(), ^{ pass(NO); });
+		return;
+	}
+	__block BOOL hit;
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		NSPoint p = NSMakePoint(x, NSMaxY(NSScreen.screens[0].frame) - y);
+		hit = NSPointInRect(p, markPanel.frame) || (taskPanel.visible && NSPointInRect(p, taskPanel.frame));
+		if (hit) pass(YES);
+	});
+	if (hit) usleep(50000); // the window server takes 5 to 20 ms to see it
+}
+
 unsigned od_ink_window(void) { return (unsigned)inkPanel.windowNumber; }
 
 void od_ink_set(const char *c) {

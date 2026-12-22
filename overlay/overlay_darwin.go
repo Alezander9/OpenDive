@@ -9,6 +9,7 @@ unsigned od_ink_window(void);
 void od_ink_set(const char *shapes);
 void od_hud(int what, double x, double y, const char *text);
 void od_task(const char *text);
+void od_pass_click(double x, double y, int down);
 */
 import "C"
 
@@ -17,6 +18,8 @@ import (
 	"fmt"
 	"strings"
 	"unsafe"
+
+	"github.com/Alezander9/OpenDive/input"
 )
 
 // New opens the overlay windows. The app's run loop must be running (tray.Run).
@@ -24,6 +27,9 @@ func New() *Overlay {
 	cs := C.CString(MarkSVG)
 	defer C.free(unsafe.Pointer(cs))
 	C.od_overlay_init(cs)
+	input.OnButton = func(x, y float64, down bool) {
+		C.od_pass_click(C.double(x), C.double(y), C.int(map[bool]int{true: 1}[down]))
+	}
 	return &Overlay{}
 }
 

@@ -86,6 +86,12 @@ func Move(x, y float64) {
 // Button presses (down) or releases button b (0 left, 1 right, 2 middle) at
 // the pointer; clicks is the click count (2 for the second of a double click).
 func Button(b int, down bool, clicks int) {
+	x, y := Pos()
+	if down {
+		OnButton(x, y, true)
+	} else {
+		defer OnButton(x, y, false)
+	}
 	state.Lock()
 	defer state.Unlock()
 	i := 1
@@ -188,6 +194,10 @@ func ReleaseAll() {
 }
 
 var onUser func(kind string)
+
+// OnButton, set before the first Button, is called before each press of ours
+// and after each release.
+var OnButton func(x, y float64, down bool)
 
 // Watch calls f, from its own thread, for each mouse or key event the user
 // makes; our own events are not reported. kind is click, move, key, escape or scroll.

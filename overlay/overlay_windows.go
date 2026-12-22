@@ -44,6 +44,8 @@ var (
 	pSetWindowPos          = user32.NewProc("SetWindowPos")
 	pUpdateLayeredWindow   = user32.NewProc("UpdateLayeredWindow")
 	pGetMessageExtraInfo   = user32.NewProc("GetMessageExtraInfo")
+	pGetWindowLong         = user32.NewProc("GetWindowLongPtrW")
+	pSetWindowLong         = user32.NewProc("SetWindowLongPtrW")
 	pSetWindowDisplayAffin = user32.NewProc("SetWindowDisplayAffinity")
 	pGetKeyState           = user32.NewProc("GetKeyState")
 	pCreateCompatibleDC    = gdi32.NewProc("CreateCompatibleDC")
@@ -283,7 +285,21 @@ func New() *Overlay {
 	win.ready = make(chan struct{})
 	go uiThread()
 	<-win.ready
+	input.OnOwn = passClicks
 	return &Overlay{}
+}
+
+// passClicks lets clicks fall through the task pill and the mark to the app
+// below: the model cannot see them, so its clicks are not for them.
+func passClicks(on bool) {
+	for _, h := range []uintptr{win.task, win.mark} {
+		ex, _, _ := pGetWindowLong.Call(h, ^uintptr(19)) // GWL_EXSTYLE
+		ex &^= 0x20                                      // TRANSPARENT
+		if on {
+			ex |= 0x20
+		}
+		pSetWindowLong.Call(h, ^uintptr(19), ex)
+	}
 }
 
 // InkWindow is the drawings' window. On Windows each of our windows leaves
