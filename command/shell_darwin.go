@@ -14,7 +14,7 @@ import (
 func shell(ctx context.Context, script string) *exec.Cmd {
 	c := exec.CommandContext(ctx, "/bin/zsh", "-c", script)
 	c.Dir, _ = os.UserHomeDir()
-	c.Env = append(os.Environ(), "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+	c.Env = append(os.Environ(), "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LC_CTYPE=UTF-8") // an app has no locale, and pbcopy then garbles all but ASCII
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	c.WaitDelay = 2 * time.Second
