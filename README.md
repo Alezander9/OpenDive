@@ -39,9 +39,10 @@ open ~/Applications/OpenDive.app
 
 The first build asks for your Mac password to sign the app. On first start, allow Screen Recording, Accessibility and the microphone when asked, then open it again.
 
-**Windows 11.** Install Go and gcc:
+**Windows 11.** Install Git, Go and gcc:
 
 ```powershell
+winget install Git.Git
 winget install GoLang.Go
 winget install BrechtSanders.WinLibs.POSIX.UCRT
 ```
