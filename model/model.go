@@ -26,7 +26,6 @@ type Model struct {
 	p    provider.Provider
 	conn provider.Conn
 	req  provider.Request
-	head int // the records every context starts with: the instructions and the invented turns
 }
 
 // New starts a context with instructions. params are the vendor's request
@@ -36,19 +35,6 @@ func New(p provider.Provider, model string, params map[string]json.RawMessage, c
 	m.add(statefile.System, "text/plain", []byte(instructions))
 	// A record that is not System ends the instructions; the provider skips Start.
 	m.add(statefile.Start, "", nil)
-	// An invented exchange, then an empty turn, show the model that doing
-	// nothing is an answer: without them gpt-6.1-terra acts on a first tick that
-	// asks for nothing. The empty turn alone made it write garbage after later
-	// empty replies. The model can repeat the invented words: keep them harmless.
-	// Only a Socket provider keeps an empty turn (see Send).
-	if p.Socket {
-		for _, t := range [][2]string{{"tick +0.05s\ntyped: say hi", "say Hi."}, {"tick +0.30s\ndid: say Hi.", "\n"}} {
-			m.add(statefile.System, "text/plain", []byte(t[0]))
-			m.add(statefile.Text, "text/plain", []byte(t[1]))
-			m.add(statefile.Step, "", nil)
-		}
-	}
-	m.head = len(m.req.Context)
 	return m
 }
 
@@ -57,13 +43,13 @@ func (m *Model) add(kind statefile.Kind, typ string, body []byte) {
 	m.req.Context = append(m.req.Context, statefile.Record{Header: h, Body: body})
 }
 
-// Rebuild keeps the head, which stays a cached prefix, and the last
+// Rebuild keeps the instructions, which stay a cached prefix, and the last
 // keep ticks with each image replaced by a short text, so the model still
 // sees its own recent replies. The next Send sends the context whole.
 func (m *Model) Rebuild(keep int) {
 	c := m.req.Context
-	from, steps := m.head, 0
-	for i := len(c) - 1; i >= m.head; i-- {
+	from, steps := 2, 0
+	for i := len(c) - 1; i >= 2; i-- {
 		if c[i].Kind == statefile.Step {
 			if steps++; steps > keep {
 				from = i + 1
@@ -72,7 +58,7 @@ func (m *Model) Rebuild(keep int) {
 		}
 	}
 	kept := slices.Clone(c[from:])
-	m.req.Context = c[:m.head:m.head]
+	m.req.Context = c[:2:2]
 	for _, r := range kept {
 		if r.Type == "image/jpeg" {
 			m.add(statefile.System, "text/plain", []byte("(an older frame, dropped)"))
