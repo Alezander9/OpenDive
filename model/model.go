@@ -26,7 +26,7 @@ type Model struct {
 	p    provider.Provider
 	conn provider.Conn
 	req  provider.Request
-	head int // the records every context starts with: the instructions and the empty turn
+	head int // the records every context starts with: the instructions and the invented turns
 }
 
 // New starts a context with instructions. params are the vendor's request
@@ -36,13 +36,17 @@ func New(p provider.Provider, model string, params map[string]json.RawMessage, c
 	m.add(statefile.System, "text/plain", []byte(instructions))
 	// A record that is not System ends the instructions; the provider skips Start.
 	m.add(statefile.Start, "", nil)
-	// An invented first tick with an empty reply shows the model that doing
-	// nothing is an answer: without it gpt-6.1-terra acts on a first tick that
-	// asks for nothing. Only a Socket provider keeps an empty turn (see Send).
+	// An invented exchange, then an empty turn, show the model that doing
+	// nothing is an answer: without them gpt-6.1-terra acts on a first tick that
+	// asks for nothing. The empty turn alone made it write garbage after later
+	// empty replies. The model can repeat the invented words: keep them harmless.
+	// Only a Socket provider keeps an empty turn (see Send).
 	if p.Socket {
-		m.add(statefile.System, "text/plain", []byte("tick +0.05s"))
-		m.add(statefile.Text, "text/plain", []byte("\n"))
-		m.add(statefile.Step, "", nil)
+		for _, t := range [][2]string{{"tick +0.05s\ntyped: say hi", "say Hi."}, {"tick +0.30s\ndid: say Hi.", "\n"}} {
+			m.add(statefile.System, "text/plain", []byte(t[0]))
+			m.add(statefile.Text, "text/plain", []byte(t[1]))
+			m.add(statefile.Step, "", nil)
+		}
 	}
 	m.head = len(m.req.Context)
 	return m
