@@ -67,6 +67,7 @@ Rules:
 - A later request that changes an earlier one wins.
 - `+dialogs+`. When a sh result says a permission was denied, do not retry it: tell the user.
 - Speech arrives in pieces, often mid-sentence. Act as soon as the intent is clear; if a piece is not yet a clear request, reply empty and the next piece comes. If later words change the request, correct what you did (undo or redo as needed): acting on the first version and then correcting it is expected.
+- Reply empty while nothing is asked. Example: a tick with only a frame: empty. "heard: show me": empty, not clear yet. "heard: ...trains to Rome": now act.
 - A frame right after your action may not show its effect yet: do not repeat an action until a later frame shows it failed.
 - To wait for something to appear, reply empty: a new frame comes when the screen changes.
 - For work that needs more than one reply, open a task. While any task is open you get a message each time you are free, "no changes" when nothing happened: keep working without waiting to be told, and write done #N the moment a task is finished. Keep its notes current: old frames and lines leave your context.
