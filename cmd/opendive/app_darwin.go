@@ -15,6 +15,15 @@ const trayMenu = "its Dock icon"
 // micOff is the state shown while the user has the microphone off.
 const micOff = "Microphone off, Ctrl+Option+Space to talk"
 
+// ownCommand is the shell line that runs OpenDive with args, and pipe the one
+// that gives it an environment variable on stdin.
+func ownCommand(args string) string {
+	exe, _ := os.Executable()
+	return exe + " " + args
+}
+
+func pipe(env, args string) string { return "printenv " + env + " | " + ownCommand(args) }
+
 // relaunch makes an OpenDive.app started from a terminal start again through
 // macOS (open), so that the app, not the terminal, holds its permissions; it
 // returns true then and this process should end. An app that macOS started

@@ -7,6 +7,7 @@ package model
 import (
 	"cmp"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mainplane-ai/mainplane/pkg/catalog"
@@ -22,16 +24,19 @@ import (
 )
 
 type Model struct {
-	Cost catalog.Cost // USD per million tokens
-	p    provider.Provider
-	conn provider.Conn
-	req  provider.Request
+	Cost    catalog.Cost   // USD per million tokens
+	Failed  func(*Trouble) // gets each failed attempt that Send will try again
+	Once    bool           // Send does not try again
+	from    Source
+	refused bool // the vendor refused the key: read it again before the next request
+	conn    provider.Conn
+	req     provider.Request
 }
 
 // New starts a context with instructions. params are the vendor's request
 // fields, such as the service tier and reasoning effort.
-func New(p provider.Provider, model string, params map[string]json.RawMessage, cost catalog.Cost, instructions string) *Model {
-	m := &Model{Cost: cost, p: p, req: provider.Request{Model: model, Key: "opendive-" + statefile.NewID(), Params: params}}
+func New(from Source, params map[string]json.RawMessage, cost catalog.Cost, instructions string) *Model {
+	m := &Model{Cost: cost, Failed: func(*Trouble) {}, from: from, req: provider.Request{Model: from.Preset.Model, Key: "opendive-" + statefile.NewID(), Params: params}}
 	m.add(statefile.System, "text/plain", []byte(instructions))
 	// A record that is not System ends the instructions; the provider skips Start.
 	m.add(statefile.Start, "", nil)
@@ -45,7 +50,8 @@ func (m *Model) add(kind statefile.Kind, typ string, body []byte) {
 
 // Rebuild keeps the instructions, which stay a cached prefix, and the last
 // keep ticks with each image replaced by a short text, so the model still
-// sees its own recent replies. The next Send sends the context whole.
+// sees its own recent replies. Their thinking goes: Anthropic signs it for one
+// conversation and refuses it in another. The next Send sends the context whole.
 func (m *Model) Rebuild(keep int) {
 	c := m.req.Context
 	from, steps := 2, 0
@@ -60,6 +66,9 @@ func (m *Model) Rebuild(keep int) {
 	kept := slices.Clone(c[from:])
 	m.req.Context = c[:2:2]
 	for _, r := range kept {
+		if r.Kind == statefile.Thinking {
+			continue
+		}
 		if r.Type == "image/jpeg" {
 			m.add(statefile.System, "text/plain", []byte("(an older frame, dropped)"))
 			continue
@@ -83,7 +92,7 @@ type Part struct {
 }
 
 // Send adds the parts in order, then streams the reply and calls line with
-// each complete line as it arrives.
+// each complete line as it arrives. Its error is a *Trouble.
 func (m *Model) Send(ctx context.Context, parts []Part, line func(string)) (Reply, error) {
 	for _, p := range parts {
 		if p.JPEG != nil {
@@ -112,8 +121,25 @@ func (m *Model) Send(ctx context.Context, parts []Part, line func(string)) (Repl
 			}
 		}
 	}
+	if m.refused {
+		m.from.Provider.Key, m.refused = m.from.key(), false
+	}
 	var out []statefile.Record
-	h, err := m.p.Step(ctx, &m.conn, m.req, func(rec statefile.Record) { out = append(out, rec) })
+	var last *Trouble
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	h, err := m.from.Provider.Step(ctx, &m.conn, m.req, func(rec statefile.Record) {
+		if rec.Kind != statefile.System {
+			out = append(out, rec)
+			return
+		}
+		// The provider's note on a failed attempt, before it tries again.
+		if last = m.from.trouble(string(rec.Body)); last.Stop || m.Once {
+			cancel()
+			return
+		}
+		m.Failed(last)
+	})
 	if l := strings.TrimSpace(buf.String()); l != "" {
 		line(l)
 	}
@@ -136,9 +162,9 @@ func (m *Model) Send(ctx context.Context, parts []Part, line func(string)) (Repl
 	// alone from its transcript, so the next request could not resume there and
 	// would fail: such a turn is dropped here too.
 	if !slices.ContainsFunc(out, func(r statefile.Record) bool { return r.Kind == statefile.Text }) {
-		if m.p.Socket {
+		if m.from.Provider.Socket {
 			m.add(statefile.Text, "text/plain", []byte("\n"))
-		} else if m.p.Envelope.Name() == "claude-code" {
+		} else if m.from.Provider.Envelope.Name() == "claude-code" {
 			out = nil
 		}
 	}
@@ -148,7 +174,11 @@ func (m *Model) Send(ctx context.Context, parts []Part, line func(string)) (Repl
 	}
 	m.add(statefile.Step, "", nil)
 	if err != nil {
-		return r, err
+		if ctx.Err() == nil || last == nil {
+			last = m.from.trouble(err.Error())
+		}
+		m.refused = last.Fix != ""
+		return r, last
 	}
 	r.Usage = *h.Usage
 	return r, nil
@@ -170,45 +200,112 @@ var own = map[string]catalog.Preset{
 	},
 }
 
+// Source is where a model's replies come from.
+type Source struct {
+	Provider provider.Provider
+	Preset   catalog.Preset
+	Name     string        // the vendor's, as people know it
+	login    bool          // a subscription, not a key
+	key      func() string // reads the key again
+}
+
+//go:generate go run gen.go
+//go:embed catalog.json
+var builtIn []byte
+
+var cat struct {
+	sync.Mutex
+	catalog.Catalog
+}
+
+// fetch is the catalog, read once. OpenDive must start without our server:
+// when that fails or is slow, it uses the last catalog it got, from
+// ~/.opendive/catalog.json, or else the small one built in.
+func fetch(ctx context.Context) catalog.Catalog {
+	cat.Lock()
+	defer cat.Unlock()
+	if cat.Presets != nil {
+		return cat.Catalog
+	}
+	home, _ := os.UserHomeDir()
+	saved := filepath.Join(home, ".opendive", "catalog.json")
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	got, err := catalog.Fetch(ctx)
+	if err == nil && got.Presets != nil {
+		b, _ := json.Marshal(got)
+		os.MkdirAll(filepath.Dir(saved), 0o755)
+		os.WriteFile(saved, b, 0o644)
+	} else {
+		fmt.Fprintln(os.Stderr, "opendive: no new model list, using an older one:", err)
+		last, _ := os.ReadFile(saved)
+		for _, b := range [][]byte{last, builtIn} {
+			got = catalog.Catalog{}
+			if json.Unmarshal(b, &got) == nil && got.Presets != nil {
+				break
+			}
+		}
+	}
+	cat.Catalog = got
+	return got
+}
+
 // Open finds id, a preset of the Mainplane catalog such as
 // "anthropic/claude-haiku-5-5" or one of own, and builds its provider: a
 // subscription with its login in logins/<provider>, any other with
-// key(provider).
-func Open(ctx context.Context, id string, key func(provider string) string, logins string) (provider.Provider, catalog.Preset, error) {
-	var p provider.Provider
-	cat, err := catalog.Fetch(ctx)
-	if err != nil {
-		return p, catalog.Preset{}, err
-	}
+// key(provider). Its error is a *Trouble.
+func Open(ctx context.Context, id string, key func(provider string) string, logins string) (Source, error) {
+	cat := fetch(ctx)
 	pr, ok := own[id]
 	if !ok {
 		pr, ok = cat.Presets[id]
 	}
 	if !ok {
-		return p, pr, fmt.Errorf("model %s is not in the catalog %s; models: %s", id, catalog.URL, strings.Join(cat.Groups[catalog.SelfHosted], " "))
+		return Source{}, &Trouble{Text: "There is no model " + id + ".", Raw: fmt.Sprintf("it is not in %s; models: %s", catalog.URL, strings.Join(cat.Groups[catalog.SelfHosted], " ")), Stop: true}
 	}
 	c := cat.Providers[pr.Provider]
+	s := Source{Preset: pr, Name: vendor(cat, pr.Provider), key: func() string { return key(pr.Provider) }}
 	cfg := provider.Config{URL: c.URL, Region: os.Getenv("AWS_REGION"), Dir: filepath.Join(logins, pr.Provider)}
-	if _, login := provider.Logins[c.Shape]; login {
+	if _, s.login = provider.Logins[c.Shape]; s.login {
 		if _, err := os.Stat(cfg.Dir); err != nil {
-			return p, pr, fmt.Errorf("no %s login: run opendive login %s", pr.Provider, pr.Provider)
+			return s, &Trouble{Text: fmt.Sprintf("Not logged in to %s. Run %s.", s.Name, s.fix()), Fix: s.fix(), Stop: true}
 		}
-	} else if cfg.Key = key(pr.Provider); cfg.Key == "" {
-		return p, pr, fmt.Errorf("no %s key: run opendive setkey %s < FILE, or pass -key FILE", pr.Provider, pr.Provider)
+	} else if cfg.Key = s.key(); cfg.Key == "" {
+		return s, &Trouble{Text: fmt.Sprintf("OpenDive needs your %s API key. Run %s.", s.Name, s.fix()), Fix: s.fix(), Stop: true}
 	}
-	p = provider.Shapes[c.Shape](cfg)
-	p.Session = cmp.Or(c.Session, p.Session)
-	return p, pr, nil
+	s.Provider = provider.Shapes[c.Shape](cfg)
+	s.Provider.Session = cmp.Or(c.Session, s.Provider.Session)
+	return s, nil
+}
+
+// vendor is the name of provider id's company, for "NAME API key".
+func vendor(cat catalog.Catalog, id string) string {
+	return strings.TrimSuffix(cat.Providers[id].Name, " API")
+}
+
+// ForKey is the vendor's name and a cheap model of provider id, to try a key with.
+func ForKey(ctx context.Context, id string) (name, model string, err error) {
+	cat := fetch(ctx)
+	c, ok := cat.Providers[id]
+	if _, login := provider.Logins[c.Shape]; login {
+		return "", "", fmt.Errorf("%s takes a login, not a key: run login %s", id, id)
+	}
+	for _, k := range slices.Sorted(maps.Keys(cat.Presets)) {
+		if p := cat.Presets[k]; p.Provider == id && (model == "" || p.Cost.Output < cat.Presets[model].Cost.Output) {
+			model = k
+		}
+	}
+	if !ok || model == "" {
+		return "", "", fmt.Errorf("there is no provider %s; providers: %s", id, strings.Join(slices.Sorted(maps.Keys(cat.Providers)), " "))
+	}
+	return vendor(cat, id), model, nil
 }
 
 // Login signs in to the subscription of provider id into logins/<id>, the
 // way the Mainplane harness does: show tells the user what to open, and paste
 // gets what they paste back.
 func Login(ctx context.Context, id, logins string, show func(provider.Prompt), paste <-chan string) error {
-	cat, err := catalog.Fetch(ctx)
-	if err != nil {
-		return err
-	}
+	cat := fetch(ctx)
 	login, ok := provider.Logins[cat.Providers[id].Shape]
 	if !ok {
 		return fmt.Errorf("%s has no login; logins: %s", id, strings.Join(slices.Sorted(maps.Keys(provider.Logins)), " "))

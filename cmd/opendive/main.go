@@ -8,9 +8,9 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/signal"
@@ -47,21 +47,6 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "setkey" {
-		id := "openai"
-		if len(os.Args) > 2 {
-			id = os.Args[2]
-		}
-		b, err := io.ReadAll(os.Stdin)
-		if err == nil {
-			err = setKey(id, strings.TrimSpace(string(b)))
-		}
-		if err != nil {
-			fail(err)
-		}
-		fmt.Fprintln(os.Stderr, "opendive: key saved for", id)
-		return
-	}
 	logins := filepath.Join(home, ".opendive", "login")
 	if len(os.Args) > 2 && os.Args[1] == "login" {
 		if err := login(os.Args[2], logins); err != nil {
@@ -81,6 +66,17 @@ func main() {
 	listenOn := flag.Bool("listen", true, "start with the microphone on")
 	words := flag.String("words", "", "comma-separated names and words that speech should expect")
 	configKey := config(filepath.Join(home, ".opendive", "config"))
+	if len(os.Args) > 1 && os.Args[1] == "setkey" {
+		id := "openai"
+		if len(os.Args) > 2 {
+			id = os.Args[2]
+		}
+		if err := askKey(id, *modelName); err != nil {
+			fail(err)
+		}
+		fmt.Fprintln(os.Stderr, "opendive: key saved")
+		return
+	}
 	flag.Parse()
 	if relaunch() {
 		return
@@ -96,12 +92,6 @@ func main() {
 		}
 		return strings.TrimSpace(string(b))
 	}
-	p, preset, err := model.Open(context.Background(), *modelName, key, logins)
-	if err != nil {
-		fail(err)
-	}
-	params, cost := params(preset, *effort, *tier)
-
 	var loop *tick.Loop
 	var ov *overlay.Overlay
 	lis, mute := listen(&loop, &ov, strings.Split(*words, ","))
@@ -139,6 +129,9 @@ func main() {
 			}
 		})
 		ov.Status("Connecting", false)
+		failed := showTrouble(ov)
+		src := open(*modelName, key, logins, failed)
+		params, cost := params(src.Preset, *effort, *tier)
 		sw, sh := input.Size()
 		lg, err := log.Open(*dir, map[string]any{"model": *modelName, "tier": *tier, "effort": *effort, "width": *width, "screen": []float64{sw, sh}})
 		if err != nil {
@@ -147,9 +140,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "opendive: logging to", lg.Path)
 		fmt.Fprintln(os.Stderr, "opendive: ctrl+space types, esc esc stops; quit with ctrl+c here, "+trayMenu+", or a right-click on the mark")
 		h := *width * int(sh) / int(sw)
-		m := model.New(p, preset.Model, params, cost, command.Prompt(*width, h, *period))
+		m := model.New(src, params, cost, command.Prompt(*width, h, *period))
 		env := &command.Env{Scale: sw / float64(*width), Overlay: ov}
-		loop = tick.New(m, lg, env, ov.Thinking)
+		loop = tick.New(m, lg, env, ov.Thinking, failed)
 		loop.Cap, loop.Period = *ctxCap, *period
 		input.Watch(loop.User)
 		if err := capture.Start(*width, *fps, ov.InkWindow(), loop.Frame); err != nil {
@@ -173,6 +166,48 @@ func main() {
 		}()
 		loop.Run(context.Background())
 	})
+}
+
+// showTrouble shows why requests fail, on screen and in the log, until one
+// works again (nil).
+func showTrouble(ov *overlay.Overlay) func(*model.Trouble) {
+	shown := ""
+	return func(t *model.Trouble) {
+		text := ""
+		if t != nil {
+			if text = t.Text; !t.Stop {
+				text += " Trying again."
+			}
+		}
+		if text == shown {
+			return
+		}
+		shown = text
+		ov.Trouble(text)
+		if t == nil {
+			fmt.Fprintln(os.Stderr, "opendive: requests work again")
+			return
+		}
+		fmt.Fprintln(os.Stderr, "opendive:", t)
+		if t.Fix != "" {
+			fmt.Fprintln(os.Stderr, "opendive: the command:", ownCommand(t.Fix))
+		}
+	}
+}
+
+// open opens the model. Without a key, a login or the network it says so and
+// waits for them.
+func open(name string, key func(string) string, logins string, failed func(*model.Trouble)) model.Source {
+	for {
+		src, err := model.Open(context.Background(), name, key, logins)
+		var t *model.Trouble
+		errors.As(err, &t)
+		failed(t)
+		if t == nil {
+			return src
+		}
+		time.Sleep(2 * time.Second)
+	}
 }
 
 // listen turns speech on and off from the tray, off the main thread: the
@@ -266,23 +301,39 @@ func params(pr catalog.Preset, effort, tier string) (map[string]json.RawMessage,
 }
 
 // login signs in to a subscription: it prints what to open and reads the
-// paste from stdin.
+// paste from stdin. It does not wait for a paste when stdin has ended.
 func login(id, logins string) error {
-	paste := make(chan string)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	paste, none := make(chan string), make(chan struct{})
 	go func() {
 		sc := bufio.NewScanner(os.Stdin)
+		got := false
 		for sc.Scan() {
-			paste <- strings.TrimSpace(sc.Text())
+			if s := strings.TrimSpace(sc.Text()); s != "" {
+				got = true
+				paste <- s
+			}
+		}
+		if !got {
+			close(none)
 		}
 	}()
-	return model.Login(context.Background(), id, logins, func(p provider.Prompt) {
+	err := model.Login(ctx, id, logins, func(p provider.Prompt) {
+		if p.Paste {
+			go func() {
+				<-none
+				cancel(errors.New("this login needs a person: run it in a terminal:\n  " + ownCommand("login "+id)))
+			}()
+		}
 		fmt.Fprintln(os.Stderr, p.Text)
 		fmt.Fprintln(os.Stderr, p.URL)
 		if p.Code != "" {
 			fmt.Fprintln(os.Stderr, "code:", p.Code)
 		}
 	}, paste)
+	return cmp.Or(context.Cause(ctx), err)
 }
+
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "opendive:", err)
 	os.Exit(1)

@@ -9,6 +9,7 @@ package tick
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -37,14 +38,15 @@ type Loop struct {
 	Model  *model.Model
 	Log    *log.Log
 	Env    *command.Env
-	State  func(acting bool) // shows whether a reply streams
-	Cap    int               // the context is rebuilt past this many tokens; 0 never
-	Period time.Duration     // the length of a tick
+	State  func(acting bool)    // shows whether a reply streams
+	Failed func(*model.Trouble) // shows why a request failed; nil when one works again
+	Cap    int                  // the context is rebuilt past this many tokens; 0 never
+	Period time.Duration        // the length of a tick
 
 	mu      sync.Mutex
 	raw     Tick
 	queue   []*Processed // processed, not sent yet
-	asked   bool         // the user has typed or spoken in this run: before, no request is sent
+	asked   bool         // the user has typed or spoken in this run, or since a refusal: before, no request is sent
 	wake    chan struct{}
 	changed chan struct{} // closed at the next frame
 	cut     chan struct{} // closed at the user's next input
@@ -61,7 +63,11 @@ type Loop struct {
 	tasks   []task    // open, oldest first; while any is open the loop sends whenever it is free
 	said    []string  // every text line sent, for search
 	fresh   bool      // the model asked for a fresh context (newcontext)
+	aside   []string  // errors that wait for the next input
+	bad     bool      // the vendor refused the last request as it was: the next context is clean
 	escAt   time.Time // the user's last escape
+	by      string    // the user's input that cut the reply in flight, until it is shown
+	notice  *time.Timer
 }
 
 type line struct {
@@ -71,8 +77,9 @@ type line struct {
 	done func()
 }
 
-func New(m *model.Model, l *log.Log, env *command.Env, state func(bool)) *Loop {
-	lp := &Loop{Model: m, Log: l, Env: env, State: state, wake: make(chan struct{}, 1), changed: make(chan struct{}), cut: make(chan struct{}), lines: make(chan line, 64)}
+func New(m *model.Model, l *log.Log, env *command.Env, state func(bool), failed func(*model.Trouble)) *Loop {
+	m.Failed = failed
+	lp := &Loop{Model: m, Log: l, Env: env, State: state, Failed: failed, wake: make(chan struct{}, 1), changed: make(chan struct{}), cut: make(chan struct{}), lines: make(chan line, 64)}
 	env.Changed = func() <-chan struct{} { lp.mu.Lock(); defer lp.mu.Unlock(); return lp.changed }
 	env.Cut = func() <-chan struct{} { lp.mu.Lock(); defer lp.mu.Unlock(); return lp.cut }
 	env.Memory = lp.memoryVerb
@@ -129,7 +136,7 @@ func (l *Loop) User(kind string) {
 	}
 	acting := (l.acting || l.busy > 0) && l.skip != nil && !*l.skip
 	if acting {
-		*l.skip = true
+		*l.skip, l.by = true, kind
 	}
 	close(l.cut)
 	l.cut = make(chan struct{})
@@ -175,6 +182,9 @@ func (l *Loop) ticks(ctx context.Context) {
 			if p.Empty() && len(l.tasks) > 0 && !l.acting && l.busy == 0 && len(l.queue) == 0 {
 				p.Text = []string{"no changes"} // an open task keeps the loop going
 			}
+			if !p.Empty() {
+				p.Text, l.aside = append(l.aside, p.Text...), nil
+			}
 			l.mu.Unlock()
 			rec := &log.Tick{Kind: "tick", N: n, Start: l.Log.Ms(t.Start), End: l.Log.Ms(t.End), Done: l.Log.Ms(p.Done), Frames: len(t.Frames), Text: strings.Join(p.Text, "\n")}
 			for _, j := range p.JPEGs {
@@ -186,7 +196,9 @@ func (l *Loop) ticks(ctx context.Context) {
 			}
 			l.mu.Lock()
 			if !l.asked { // only the newest frame waits for the user's first words
-				if l.asked = t.Asked; !l.asked {
+				if l.asked = t.Asked; l.asked {
+					l.Env.Overlay.Hint("")
+				} else {
 					p.Text = nil
 				}
 				if len(p.JPEGs) > 0 {
@@ -240,8 +252,12 @@ func (l *Loop) send(ctx context.Context, q []*Processed) {
 	fresh := l.fresh
 	l.fresh = false
 	l.mu.Unlock()
-	if l.Cap > 0 && l.tokens > l.Cap || fresh {
-		l.Model.Rebuild(keepRequests)
+	if l.Cap > 0 && l.tokens > l.Cap || fresh || l.bad {
+		keep := keepRequests
+		if l.bad {
+			keep = 1 // the input of the refused request
+		}
+		l.Model.Rebuild(keep)
 		rec.Rebuilt, l.tokens = true, 0
 		parts = append(parts, model.Part{Text: strings.Join(l.recap(), "\n")})
 		if !slices.ContainsFunc(q, func(p *Processed) bool { return len(p.JPEGs) > 0 }) && l.lastJPG != nil {
@@ -257,6 +273,9 @@ func (l *Loop) send(ctx context.Context, q []*Processed) {
 		for _, j := range p.JPEGs {
 			parts, l.lastJPG = append(parts, model.Part{JPEG: j}), j
 		}
+	}
+	if slices.ContainsFunc(q, func(p *Processed) bool { return p.Asked }) {
+		l.Env.Overlay.Working(true)
 	}
 	l.n++
 	rec.N = l.n
@@ -292,18 +311,33 @@ func (l *Loop) send(ctx context.Context, q []*Processed) {
 	if block != nil {
 		l.Line(fmt.Sprintf("error: sh << (%d lines): the reply ended before its end line; it did not run", len(block)-1))
 	}
-	if err != nil {
-		rec.Err = err.Error()
+	var t *model.Trouble
+	if errors.As(err, &t) {
+		rec.Err = t.Error()
+		if t.Bad && !l.bad { // once more at once, with a clean context
+			l.Line("error: the last request failed: go on with what the user asked")
+			t = nil
+		} else if t.Stop { // no request at every tick: the next one goes when the user asks again
+			l.mu.Lock()
+			l.asked = false
+			l.mu.Unlock()
+		}
 	}
+	l.bad = rec.Err != "" && (l.bad || t == nil)
+	l.Failed(t)
 	u := r.Usage
 	rec.Input, rec.Cached, rec.Output, rec.USD = u.Input+u.CacheWrite, u.CacheRead, u.Output, l.Model.USD(u)
 	l.tokens = rec.Input + rec.Cached + rec.Output
 	l.spent += rec.USD
 	mu.Lock()
-	if len(rec.Lines) > 0 { // latency: sent to the first command line
+	quiet := len(rec.Lines) == 0
+	if !quiet { // latency: sent to the first command line
 		l.latency = rec.Lines[0].Done - rec.Sent
 	}
 	mu.Unlock()
+	if quiet { // the model has nothing more to do now
+		l.Env.Overlay.Working(false)
+	}
 	l.Env.Overlay.Stats(l.spent, l.latency)
 	go func() { // the record is complete when its lines have run
 		wg.Wait()
@@ -355,9 +389,10 @@ func (l *Loop) runner() {
 			l.Line("did: " + shown)
 		case *ln.skip:
 			ln.rec.Err = "skipped"
+			l.showCut()
 		default:
 			ln.rec.Err = err.Error()
-			l.Line("error: " + shown + ": " + err.Error())
+			l.failedLine("error: "+shown+": "+err.Error(), errors.Is(err, command.ErrUnknown))
 		}
 		if h := input.Held(); len(h) > 0 {
 			l.Line("held: " + strings.Join(h, ", "))
@@ -369,16 +404,46 @@ func (l *Loop) runner() {
 	}
 }
 
+// failedLine tells the model that a line failed. Prose instead of a command
+// (unknown) starts no request while no task is open: the answer could be prose
+// again, without end.
+func (l *Loop) failedLine(s string, unknown bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if unknown && len(l.tasks) == 0 {
+		l.aside = append(l.aside, s)
+	} else {
+		l.raw.Lines = append(l.raw.Lines, s)
+	}
+}
+
+// showCut says for a moment that the user's own input cancelled what the model
+// was about to do; without it the user sees only silence.
+func (l *Loop) showCut() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	what := map[string]string{"key": "key press", "click": "click", "scroll": "scrolling"}[l.by]
+	if l.by = ""; what == "" {
+		return
+	}
+	l.Env.Overlay.Hint("Your " + what + " cancelled its last step")
+	if l.notice != nil {
+		l.notice.Stop()
+	}
+	l.notice = time.AfterFunc(3*time.Second, func() { l.Env.Overlay.Hint("") })
+}
+
 // StopTasks is the user's stop button: all tasks close, the rest of the
 // reply in flight is skipped and holds are released.
 func (l *Loop) StopTasks() {
 	l.mu.Lock()
-	l.tasks = nil
+	l.tasks, l.by = nil, ""
 	if l.skip != nil {
 		*l.skip = true
 	}
 	l.mu.Unlock()
 	l.Env.Overlay.Task("", nil)
+	l.Env.Overlay.Working(false)
 	input.ReleaseAll()
 	command.StopShells()
 	l.Line("user stopped all tasks")

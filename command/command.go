@@ -4,6 +4,7 @@
 package command
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -192,6 +193,9 @@ type Env struct {
 	Memory  func(c Cmd) error
 	Line    func(s string) // a line for the model's next message
 }
+
+// ErrUnknown is the error of a line that starts with no command word.
+var ErrUnknown = errors.New("unknown command")
 
 // speeds are pointer speeds in points per second.
 var speeds = map[string]float64{"fast": 3000, "balanced": 1500, "deliberate": 600}
@@ -394,7 +398,7 @@ func draw(c Cmd, e *Env) error {
 	want := map[string]int{"rect": 4, "platter": 4, "line": 4, "arrow": 4, "circle": 3, "arc": 3, "write": 2, "label": 2, "polyline": -4, "pen": -4, "marker": -4, "eraser": -4}
 	n, ok := want[s.Kind]
 	if !ok {
-		return fmt.Errorf("unknown command %q", c.Verb)
+		return fmt.Errorf("%w %q", ErrUnknown, c.Verb)
 	}
 	if n > 0 && len(s.N) != n || n < 0 && (len(s.N) < -n || len(s.N)%2 != 0) || s.Kind == "arc" && len(s.Angles) != 2 {
 		return fmt.Errorf("wrong number of coordinates")

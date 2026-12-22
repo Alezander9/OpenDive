@@ -28,7 +28,7 @@ import (
 
 var fixture = flag.String("fixture", "http://127.0.0.1:8765", "the fixture server")
 
-var voice = flag.Bool("voice", false, "speak each instruction into -sayto (opendive needs -listen, with that device as the default input)")
+var voice = flag.Bool("voice", false, "speak each instruction into -sayto (that device must be the default input; without -voice pass -listen=false after --)")
 var sayto = flag.String("sayto", loopback, "the audio device speech plays to: a loopback, never the speakers")
 
 var fruit = strings.Fields("Apple Banana Cherry Grape Kiwi Lemon Mango Melon Orange Peach Pear Plum")

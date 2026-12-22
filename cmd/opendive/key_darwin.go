@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os/exec"
 	"strings"
 )
@@ -16,5 +17,9 @@ func storedKey(id string) string {
 
 // setKey puts provider id's key in the login keychain.
 func setKey(id, k string) error {
-	return exec.Command("security", "add-generic-password", "-U", "-s", "OpenDive", "-a", id, "-w", k).Run()
+	b, err := exec.Command("security", "add-generic-password", "-U", "-s", "OpenDive", "-a", id, "-w", k).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("the key works, but macOS did not save it. Run this in the Terminal app on the Mac itself, not over ssh. (%s)", strings.TrimSpace(string(b)))
+	}
+	return nil
 }

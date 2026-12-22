@@ -14,6 +14,7 @@ type Processed struct {
 	N                int
 	Start, End, Done time.Time
 	Text             []string
+	Asked            bool
 	JPEGs            [][]byte
 	ref              *image.RGBA // the newest frame given to the model as of this tick
 	heard            string      // the utterance as of this tick: the model has these words
@@ -29,7 +30,7 @@ func (p *Processed) Empty() bool { return len(p.Text) == 0 && len(p.JPEGs) == 0 
 // given beyond noise; the words heard since the last tick, incomplete as they are; and the
 // tick's lines as they are.
 func process(t Tick, prev *Processed) *Processed {
-	p := &Processed{N: t.N, Start: t.Start, End: t.End, Text: t.Lines}
+	p := &Processed{N: t.N, Start: t.Start, End: t.End, Text: t.Lines, Asked: t.Asked}
 	if prev != nil {
 		p.ref, p.heard, p.final = prev.ref, prev.heard, prev.final
 	}

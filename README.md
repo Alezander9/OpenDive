@@ -31,13 +31,11 @@
 git clone https://github.com/Alezander9/OpenDive
 cd OpenDive
 go run ./build
-
-# copy your OpenAI API key, then:
-pbpaste | ~/Applications/OpenDive.app/Contents/MacOS/OpenDive setkey
-open ~/Applications/OpenDive.app
+/Applications/OpenDive.app/Contents/MacOS/OpenDive setkey
+open /Applications/OpenDive.app
 ```
 
-The first build asks for your Mac password to sign the app. On first start, allow Screen Recording, Accessibility and the microphone when asked, then open it again.
+`setkey` asks for your OpenAI API key. On first start, allow Screen Recording, Accessibility and the microphone when asked, one after the other. macOS may ask to quit and reopen OpenDive: let it.
 
 **Windows 11.** Install Git, Go and gcc:
 
@@ -53,22 +51,26 @@ Then, in a new PowerShell window:
 git clone https://github.com/Alezander9/OpenDive
 cd OpenDive
 go run ./build
-
-# copy your OpenAI API key, then:
-Get-Clipboard | & "$env:LOCALAPPDATA\OpenDive\OpenDive.exe" setkey
+& "$env:LOCALAPPDATA\OpenDive\OpenDive" setkey
 ```
 
-Then open OpenDive from the Start menu. The first use of voice downloads a 463 MB speech model; voice works when it is done.
+Then open OpenDive from the Start menu. The first start downloads a 463 MB speech model; until it is done, you can type.
+
+**With a coding agent.** It can do all of this but the permissions. It gives `setkey` the key through a pipe, such as `printenv OPENAI_API_KEY | … setkey`, and reads `~/.opendive/opendive.log` to see what OpenDive waits for.
 
 ## How to use it
+
+It listens from the start: just say what you want. Or use the keys:
 
 | Press | To |
 |---|---|
 | `Ctrl+Space` | type a request |
-| `Ctrl+Option+Space` (Windows: `Ctrl+Alt+Space`) | talk |
+| `Ctrl+Option+Space` (Windows: `Ctrl+Alt+Space`) | turn the microphone off or on |
 | `Esc` `Esc` | stop everything |
 
-It does nothing until you first type or speak. The price so far is shown on screen.
+**To quit**, right-click the Dock icon (Windows: the taskbar icon) or the plane at the top of the screen.
+
+It sends nothing to the model until you first type or speak. The price so far is shown on screen.
 
 > [!NOTE]
 > It acts without asking and has full control of your computer, like Skydive. Your own click or key press interrupts it.
