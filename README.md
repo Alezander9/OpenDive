@@ -37,9 +37,16 @@ pbpaste | ~/Applications/OpenDive.app/Contents/MacOS/OpenDive setkey
 open ~/Applications/OpenDive.app
 ```
 
-The first build asks for your Mac password to sign the app. On first start, allow Screen Recording and Accessibility, then open it again.
+The first build asks for your Mac password to sign the app. On first start, allow Screen Recording, Accessibility and the microphone when asked, then open it again.
 
-**Windows 11.** You need [Go](https://go.dev/dl/) and [MinGW-w64 gcc](https://www.mingw-w64.org/downloads/).
+**Windows 11.** Install Go and gcc:
+
+```powershell
+winget install GoLang.Go
+winget install BrechtSanders.WinLibs.POSIX.UCRT
+```
+
+Then, in a new PowerShell window:
 
 ```powershell
 git clone https://github.com/Alezander9/OpenDive
@@ -50,7 +57,7 @@ go run ./build
 Get-Clipboard | & "$env:LOCALAPPDATA\OpenDive\OpenDive.exe" setkey
 ```
 
-Then open OpenDive from the Start menu.
+Then open OpenDive from the Start menu. The first use of voice downloads a 463 MB speech model; voice works when it is done.
 
 ## How to use it
 
