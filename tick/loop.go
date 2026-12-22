@@ -38,7 +38,6 @@ type Loop struct {
 	Log    *log.Log
 	Env    *command.Env
 	State  func(acting bool) // shows whether a reply streams
-	MaxUSD float64           // the run stops when its spend passes this
 	Cap    int               // the context is rebuilt past this many tokens; 0 never
 	Period time.Duration     // the length of a tick
 
@@ -72,8 +71,8 @@ type line struct {
 	done func()
 }
 
-func New(m *model.Model, l *log.Log, env *command.Env, state func(bool), maxUSD float64) *Loop {
-	lp := &Loop{Model: m, Log: l, Env: env, State: state, MaxUSD: maxUSD, wake: make(chan struct{}, 1), changed: make(chan struct{}), cut: make(chan struct{}), lines: make(chan line, 64)}
+func New(m *model.Model, l *log.Log, env *command.Env, state func(bool)) *Loop {
+	lp := &Loop{Model: m, Log: l, Env: env, State: state, wake: make(chan struct{}, 1), changed: make(chan struct{}), cut: make(chan struct{}), lines: make(chan line, 64)}
 	env.Changed = func() <-chan struct{} { lp.mu.Lock(); defer lp.mu.Unlock(); return lp.changed }
 	env.Cut = func() <-chan struct{} { lp.mu.Lock(); defer lp.mu.Unlock(); return lp.cut }
 	env.Memory = lp.memoryVerb
@@ -306,10 +305,6 @@ func (l *Loop) send(ctx context.Context, q []*Processed) {
 	}
 	mu.Unlock()
 	l.Env.Overlay.Stats(l.spent, l.latency)
-	if l.spent > l.MaxUSD {
-		l.Log.Write(rec)
-		panic(fmt.Sprintf("spent $%.2f, past -maxusd", l.spent))
-	}
 	go func() { // the record is complete when its lines have run
 		wg.Wait()
 		mu.Lock()

@@ -41,7 +41,7 @@ ctrl+space, ctrl+alt+space, esc esc    # as on the Mac; ctrl+d in the field togg
 
 It needs no permissions (only the Windows microphone privacy switch). Speech is NVIDIA Nemotron Speech Streaming 0.6B in sherpa-onnx, downloaded on the first listen (463 MB). sh runs Windows PowerShell. For development, `go build ./cmd/opendive` makes a console binary; copy the sherpa-onnx DLLs (lib/x86_64-pc-windows-gnu of the sherpa-onnx-go-windows module) beside it.
 
-`~/.opendive/config` holds flag defaults, one per line (`listen true`, `maxusd 3`), and can hold `openai_key KEY`.
+`~/.opendive/config` holds flag defaults, one per line (`listen true`, `width 640`), and can hold `openai_key KEY`.
 
 The model can run shell commands: `sh CMD` runs at once in the background, and a `sh <<` block runs when its `end` line arrives. The output (at most 2,000 characters) comes back in its next message. When macOS refuses a permission, the model is told not to retry and to ask you.
 

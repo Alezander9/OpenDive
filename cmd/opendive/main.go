@@ -78,7 +78,6 @@ func main() {
 	keyFile := flag.String("key", "", "file with the provider's key (default: the one setkey saved)")
 	period := flag.Duration("tick", 250*time.Millisecond, "the length of a tick")
 	ctxCap := flag.Int("cap", 32000, "rebuild the context past this many tokens")
-	maxUSD := flag.Float64("maxusd", 5, "stop when the run has spent this much")
 	listenOn := flag.Bool("listen", false, "start with listening on")
 	words := flag.String("words", "", "comma-separated names and words that speech should expect")
 	configKey := config(filepath.Join(home, ".opendive", "config"))
@@ -149,7 +148,7 @@ func main() {
 		h := *width * int(sh) / int(sw)
 		m := model.New(p, preset.Model, params, cost, command.Prompt(*width, h, *period))
 		env := &command.Env{Scale: sw / float64(*width), Overlay: ov}
-		loop = tick.New(m, lg, env, ov.Thinking, *maxUSD)
+		loop = tick.New(m, lg, env, ov.Thinking)
 		loop.Cap, loop.Period = *ctxCap, *period
 		input.Watch(loop.User)
 		if err := capture.Start(*width, *fps, ov.InkWindow(), loop.Frame); err != nil {
