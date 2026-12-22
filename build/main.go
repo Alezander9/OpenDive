@@ -59,7 +59,7 @@ func main() {
 
 	ident, done := os.Getenv("OPENDIVE_SIGN_IDENTITY"), func() {}
 	if ident == "" {
-		ident, done = local, ensureLocal()
+		ident, done = ensureLocal()
 	}
 	b, err := exec.Command("codesign", "--force", "--deep", "--sign", ident, tmp).CombinedOutput()
 	done()
@@ -73,9 +73,10 @@ func main() {
 
 // ensureLocal makes the "OpenDive Local" code signing certificate and its key
 // once, in ~/Library/Keychains/opendive.keychain-db, and lets codesign find it
-// until done. The keychain's password is no secret: the certificate is worth
+// until done. ident is its SHA-1: another keychain can hold a certificate of the
+// same name. The keychain's password is no secret: the certificate is worth
 // nothing on another Mac.
-func ensureLocal() (done func()) {
+func ensureLocal() (ident string, done func()) {
 	const pass = "opendive"
 	home, _ := os.UserHomeDir()
 	kc := filepath.Join(home, "Library", "Keychains", "opendive.keychain-db")
@@ -102,7 +103,9 @@ func ensureLocal() (done func()) {
 		}
 	}
 	out("security", append(slices.Clone(set), kc)...)
-	return func() { out("security", set...) }
+	_, ident, _ = strings.Cut(out("security", "find-certificate", "-c", local, "-Z", kc), "SHA-1 hash: ")
+	ident, _, _ = strings.Cut(ident, "\n")
+	return ident, func() { out("security", set...) }
 }
 
 const plist = `<?xml version="1.0" encoding="UTF-8"?>
