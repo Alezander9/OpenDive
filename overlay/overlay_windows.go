@@ -43,6 +43,7 @@ var (
 	pShowWindow            = user32.NewProc("ShowWindow")
 	pSetWindowPos          = user32.NewProc("SetWindowPos")
 	pUpdateLayeredWindow   = user32.NewProc("UpdateLayeredWindow")
+	pGetMessageExtraInfo   = user32.NewProc("GetMessageExtraInfo")
 	pSetWindowDisplayAffin = user32.NewProc("SetWindowDisplayAffinity")
 	pGetKeyState           = user32.NewProc("GetKeyState")
 	pCreateCompatibleDC    = gdi32.NewProc("CreateCompatibleDC")
@@ -393,6 +394,9 @@ func wndProc(h, m, wp, lp uintptr) uintptr {
 	case 0x0021: // WM_MOUSEACTIVATE: never take the focus
 		return 3 // MA_NOACTIVATE
 	case 0x0201, 0x0204: // left, right button down
+		if own, _, _ := pGetMessageExtraInfo.Call(); own == 0x0D1FE { // a click of the model (input_windows.go mark), which cannot see these windows
+			return 0
+		}
 		ctrl, _, _ := pGetKeyState.Call(0x11)
 		menu := m == 0x0204 || int16(ctrl) < 0
 		if h == win.task && taskStop != nil {
