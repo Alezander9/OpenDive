@@ -44,7 +44,7 @@ var (
 )
 
 // Windows runs a process without a visible window at low power (EcoQoS),
-// which made the recognizer 5x slower than real time on alexlg15. Opt out.
+// which made the recognizer 5x slower than real time on a test laptop. Opt out.
 func init() {
 	st := [3]uint32{1, 1, 0} // PROCESS_POWER_THROTTLING_STATE: version 1, EXECUTION_SPEED, off
 	pSetProcessInfo.Call(^uintptr(0), 4, uintptr(unsafe.Pointer(&st)), 12)
