@@ -30,6 +30,7 @@ type Tick struct {
 	Frames     []capture.Frame
 	Words      []speech.Words
 	Lines      []string // for the model as they are: typed, did, error, user input, search
+	Asked      bool     // the user typed or spoke
 }
 
 type Loop struct {
@@ -44,6 +45,7 @@ type Loop struct {
 	mu      sync.Mutex
 	raw     Tick
 	queue   []*Processed // processed, not sent yet
+	asked   bool         // the user has typed or spoken in this run: before, no request is sent
 	wake    chan struct{}
 	changed chan struct{} // closed at the next frame
 	cut     chan struct{} // closed at the user's next input
@@ -92,6 +94,7 @@ func (l *Loop) Frame(f capture.Frame) {
 func (l *Loop) Words(w speech.Words) {
 	l.mu.Lock()
 	l.raw.Words = append(l.raw.Words, w)
+	l.raw.Asked = l.raw.Asked || strings.TrimSpace(w.Text) != ""
 	l.mu.Unlock()
 }
 
@@ -103,7 +106,11 @@ func (l *Loop) Line(s string) {
 }
 
 // Typed adds what the user typed.
-func (l *Loop) Typed(s string) { l.Line("typed: " + s) }
+func (l *Loop) Typed(s string) {
+	l.mu.Lock()
+	l.raw.Lines, l.raw.Asked = append(l.raw.Lines, "typed: "+s), true
+	l.mu.Unlock()
+}
 
 // User reports the user's own mouse or key event. The user wins: the rest of
 // a reply in flight is skipped and holds are released.
@@ -179,7 +186,17 @@ func (l *Loop) ticks(ctx context.Context) {
 				continue
 			}
 			l.mu.Lock()
-			l.queue = append(l.queue, p)
+			if !l.asked { // only the newest frame waits for the user's first words
+				if l.asked = t.Asked; !l.asked {
+					p.Text = nil
+				}
+				if len(p.JPEGs) > 0 {
+					l.queue = nil
+				}
+			}
+			if !p.Empty() {
+				l.queue = append(l.queue, p)
+			}
 			l.mu.Unlock()
 			select {
 			case l.wake <- struct{}{}:
@@ -190,12 +207,15 @@ func (l *Loop) ticks(ctx context.Context) {
 }
 
 // requests is the request machine: whenever ticks are ready, it sends them
-// all in one request and streams the reply.
+// all in one request and streams the reply. It sends nothing before the user
+// has typed or spoken: with no request to act on, the model can invent one.
 func (l *Loop) requests(ctx context.Context) {
 	for {
 		l.mu.Lock()
-		q := l.queue
-		l.queue = nil
+		var q []*Processed
+		if l.asked {
+			q, l.queue = l.queue, nil
+		}
 		l.acting = len(q) > 0
 		l.mu.Unlock()
 		if len(q) == 0 {
