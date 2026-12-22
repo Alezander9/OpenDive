@@ -26,6 +26,7 @@ type Model struct {
 	p    provider.Provider
 	conn provider.Conn
 	req  provider.Request
+	head int // the records every context starts with: the instructions and the empty turn
 }
 
 // New starts a context with instructions. params are the vendor's request
@@ -35,6 +36,15 @@ func New(p provider.Provider, model string, params map[string]json.RawMessage, c
 	m.add(statefile.System, "text/plain", []byte(instructions))
 	// A record that is not System ends the instructions; the provider skips Start.
 	m.add(statefile.Start, "", nil)
+	// An invented first tick with an empty reply shows the model that doing
+	// nothing is an answer: without it gpt-6.1-terra acts on a first tick that
+	// asks for nothing. Only a Socket provider keeps an empty turn (see Send).
+	if p.Socket {
+		m.add(statefile.System, "text/plain", []byte("tick +0.05s"))
+		m.add(statefile.Text, "text/plain", []byte("\n"))
+		m.add(statefile.Step, "", nil)
+	}
+	m.head = len(m.req.Context)
 	return m
 }
 
@@ -43,13 +53,13 @@ func (m *Model) add(kind statefile.Kind, typ string, body []byte) {
 	m.req.Context = append(m.req.Context, statefile.Record{Header: h, Body: body})
 }
 
-// Rebuild keeps the instructions, which stay a cached prefix, and the last
+// Rebuild keeps the head, which stays a cached prefix, and the last
 // keep ticks with each image replaced by a short text, so the model still
 // sees its own recent replies. The next Send sends the context whole.
 func (m *Model) Rebuild(keep int) {
 	c := m.req.Context
-	from, steps := 2, 0
-	for i := len(c) - 1; i >= 2; i-- {
+	from, steps := m.head, 0
+	for i := len(c) - 1; i >= m.head; i-- {
 		if c[i].Kind == statefile.Step {
 			if steps++; steps > keep {
 				from = i + 1
@@ -58,7 +68,7 @@ func (m *Model) Rebuild(keep int) {
 		}
 	}
 	kept := slices.Clone(c[from:])
-	m.req.Context = c[:2:2]
+	m.req.Context = c[:m.head:m.head]
 	for _, r := range kept {
 		if r.Type == "image/jpeg" {
 			m.add(statefile.System, "text/plain", []byte("(an older frame, dropped)"))
