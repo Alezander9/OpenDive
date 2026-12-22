@@ -10,7 +10,10 @@ import (
 )
 
 // trayMenu is where the startup line sends the user to quit.
-const trayMenu = "the OD menu in the menu bar"
+const trayMenu = "its Dock icon"
+
+// micOff is the state shown while the user has the microphone off.
+const micOff = "Microphone off, Ctrl+Option+Space to talk"
 
 // relaunch makes an OpenDive.app started from a terminal start again through
 // macOS (open), so that the app, not the terminal, holds its permissions; it
@@ -35,6 +38,6 @@ func relaunch() bool {
 	if err := exec.Command("open", append([]string{"-a", exe[:i+4], "--args"}, os.Args[1:]...)...).Run(); err != nil {
 		fail(err)
 	}
-	fmt.Fprintln(os.Stderr, "opendive: started", exe[:i+4], "through macOS, so that it holds its own permissions. Log:", logPath, "Quit: the OD menu in the menu bar, or right-click the mark.")
+	fmt.Fprintln(os.Stderr, "opendive: started", exe[:i+4], "through macOS, so that it holds its own permissions. Log:", logPath, "Quit: right-click its Dock icon.")
 	return true
 }

@@ -4,6 +4,7 @@
 #include "_cgo_export.h"
 
 static void odToggleListen(void);
+void od_tray_open_typing(void);
 
 // FieldPanel can take the keyboard, though it has no title bar.
 @interface FieldPanel : NSPanel
@@ -33,7 +34,9 @@ static void odToggleListen(void);
 }
 @end
 
-@interface Tray : NSObject <NSTextFieldDelegate, NSWindowDelegate>
+@interface Tray : NSObject <NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate>
+@property NSRunningApplication *user; // the app the user works in: the last active one but ours
+@property BOOL typeNext; // open the field once that app is active again
 @property NSStatusItem *item;
 @property NSMenuItem *listen;
 @property NSPanel *typing;
@@ -42,6 +45,7 @@ static void odToggleListen(void);
 @end
 
 static Tray *tray;
+static BOOL ready; // od_tray_ready ran
 
 @implementation Tray
 - (void)toggleListen {
@@ -52,22 +56,45 @@ static Tray *tray;
 }
 - (void)show {
 	BOOL on = self.listen.state == NSControlStateValueOn;
-	self.item.button.title = on ? @"OD ●" : @"OD";
+	self.item.button.title = on ? @"●" : @"";
 	self.mic.image = [NSImage imageWithSystemSymbolName:on ? @"waveform" : @"mic.slash" accessibilityDescription:on ? @"Mute" : @"Listen"];
+}
+- (void)activated:(NSNotification *)n {
+	NSRunningApplication *a = n.userInfo[NSWorkspaceApplicationKey];
+	if (a.processIdentifier != getpid()) self.user = a;
+}
+// giveBack makes the user's app active again when ours is: what the model types goes to the active app.
+- (BOOL)giveBack {
+	if (!NSApp.active || !self.user) return NO;
+	[NSApp yieldActivationToApplication:self.user];
+	return [self.user activateFromApplication:NSRunningApplication.currentApplication options:0];
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)a hasVisibleWindows:(BOOL)v { // a click on the Dock icon
+	[self openTyping];
+	return NO;
+}
+- (void)applicationDidResignActive:(NSNotification *)n {
+	if (self.typeNext) od_tray_open_typing();
+	self.typeNext = NO;
 }
 - (void)clear { odClear(); }
 - (void)stop { odStop(); }
 - (void)quit { odQuit(); }
+- (BOOL)validateMenuItem:(NSMenuItem *)i { return ready || i.action == @selector(quit); }
 
 // openTyping shows a white "Talk or type" field over the Mainplane mark at
 // the top center; Return sends it, Esc or a click elsewhere closes it, and
 // the focus goes back to the app the user was in.
 - (void)openTyping {
+	if (!ready) return;
+	self.typeNext = [self giveBack]; // the field closes when it loses the keyboard, so it opens after that
+	if (self.typeNext) return;
 	double w = 340, h = 36;
 	if (!self.typing) {
 		self.typing = [[FieldPanel alloc] initWithContentRect:NSMakeRect(0, 0, w, h) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO]; // takes keys while the user's app stays active (an accessory app may not be let to activate)
 		self.typing.opaque = NO, self.typing.backgroundColor = NSColor.clearColor, self.typing.hasShadow = YES;
 		self.typing.level = NSPopUpMenuWindowLevel + 1; // over the mark
+		self.typing.hidesOnDeactivate = NO, self.typing.canHide = NO;
 		self.typing.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
 		self.typing.sharingType = NSWindowSharingNone;
 		self.typing.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
@@ -137,6 +164,7 @@ void od_tray_menu(void) {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		[NSApp activateIgnoringOtherApps:YES];
 		[tray.item.menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
+		[tray giveBack];
 	});
 }
 
@@ -168,12 +196,35 @@ static void *spaceWatch(void *arg) {
 	return NULL;
 }
 
-void od_tray_run(void) {
+// mainMenu is what the menu bar shows while OpenDive is active. Its keys also
+// work in the typing field.
+static NSMenu *mainMenu(void) {
+	NSMenu *bar = [NSMenu new], *app = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+	[bar addItemWithTitle:@"" action:nil keyEquivalent:@""].submenu = app;
+	[bar addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
+	[app addItemWithTitle:@"Quit OpenDive" action:@selector(terminate:) keyEquivalent:@"q"];
+	[edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+	[edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+	[edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+	[edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+	[edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+	return bar;
+}
+
+void od_tray_run(const char *svg) {
 	[NSApplication sharedApplication];
-	NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+	NSApp.activationPolicy = NSApplicationActivationPolicyRegular; // a Dock icon; our panels never activate the app
 	[NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n) { odQuit(); }]; // a quit from macOS (logout, quit event) takes the same clean path
 	tray = [Tray new];
+	NSApp.delegate = tray;
+	NSApp.mainMenu = mainMenu();
+	tray.user = NSWorkspace.sharedWorkspace.frontmostApplication;
+	if (tray.user.processIdentifier == getpid()) tray.user = nil;
+	[NSWorkspace.sharedWorkspace.notificationCenter addObserver:tray selector:@selector(activated:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
 	tray.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+	NSImage *mark = [[NSImage alloc] initWithData:[@(svg) dataUsingEncoding:NSUTF8StringEncoding]];
+	mark.size = NSMakeSize(18, 18), mark.accessibilityDescription = @"OpenDive";
+	tray.item.button.image = mark, tray.item.button.imagePosition = NSImageLeading;
 	NSMenu *m = [NSMenu new];
 	add(m, @"Type an instruction  (ctrl+space or ctrl+opt+return)", @selector(openTyping));
 	tray.listen = add(m, @"Listening  (ctrl+opt+space)", @selector(toggleListen));
@@ -184,12 +235,21 @@ void od_tray_run(void) {
 	tray.item.menu = m;
 	[tray show];
 
-	EventTypeSpec spec = {kEventClassKeyboard, kEventHotKeyPressed};
-	InstallApplicationEventHandler(hotkey, 1, &spec, NULL, NULL);
-	EventHotKeyRef ref;
-	RegisterEventHotKey(kVK_Space, controlKey | optionKey, (EventHotKeyID){'ODIV', 1}, GetApplicationEventTarget(), 0, &ref);
-	RegisterEventHotKey(kVK_Return, controlKey | optionKey, (EventHotKeyID){'ODIV', 2}, GetApplicationEventTarget(), 0, &ref);
-	pthread_t t;
-	pthread_create(&t, NULL, spaceWatch, NULL);
 	[NSApp run];
+}
+
+// od_tray_ready turns on the menu and the hotkeys. It runs after od_grants: the
+// event tap makes macOS prompt for Accessibility when that is off.
+void od_tray_ready(void) {
+	dispatch_async(dispatch_get_main_queue(), ^{
+		ready = YES;
+		[tray giveBack]; // the start made OpenDive the active app
+		EventTypeSpec spec = {kEventClassKeyboard, kEventHotKeyPressed};
+		InstallApplicationEventHandler(hotkey, 1, &spec, NULL, NULL);
+		EventHotKeyRef ref;
+		RegisterEventHotKey(kVK_Space, controlKey | optionKey, (EventHotKeyID){'ODIV', 1}, GetApplicationEventTarget(), 0, &ref);
+		RegisterEventHotKey(kVK_Return, controlKey | optionKey, (EventHotKeyID){'ODIV', 2}, GetApplicationEventTarget(), 0, &ref);
+		pthread_t t;
+		pthread_create(&t, NULL, spaceWatch, NULL);
+	});
 }

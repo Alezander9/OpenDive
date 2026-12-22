@@ -1,20 +1,26 @@
-// Package tray is the menu-bar icon, its menu, the global hotkeys, and the
-// field over the Mainplane mark where the user types an instruction. It owns the app's main
-// thread.
+// Package tray is the Dock and menu-bar icons, the menu, the global hotkeys,
+// and the field over the Mainplane mark where the user types an instruction. It
+// owns the app's main thread.
 package tray
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework AppKit -framework Carbon -framework ApplicationServices -framework AVFoundation
-void od_tray_run(void);
+#cgo LDFLAGS: -framework AppKit -framework Carbon -framework ApplicationServices
+#include <stdlib.h>
+void od_tray_run(const char *svg);
 void od_tray_toggle_listen(void);
 void od_tray_open_typing(void);
 void od_tray_menu(void);
 int od_grants(void);
+void od_tray_ready(void);
 */
 import "C"
 
-import "runtime"
+import (
+	"runtime"
+
+	"github.com/Alezander9/OpenDive/overlay"
+)
 
 func init() { runtime.LockOSThread() } // AppKit runs on the main thread
 
@@ -36,7 +42,7 @@ var menu Menu
 func Run(m Menu, main func()) {
 	menu = m
 	go main()
-	C.od_tray_run()
+	C.od_tray_run(C.CString(overlay.MarkSVG))
 }
 
 // ToggleListen turns listening on or off, as the menu does.
@@ -45,9 +51,12 @@ func ToggleListen() { C.od_tray_toggle_listen() }
 // OpenTyping opens the typing field, as ctrl+opt+return does.
 func OpenTyping() { C.od_tray_open_typing() }
 
-// Grants checks the permissions OpenDive needs and shows what is missing. It
-// is false when OpenDive cannot run without them.
+// Grants asks for the permissions OpenDive needs, one at a time, and waits for
+// them. It is false when the user quits instead.
 func Grants() bool { return C.od_grants() != 0 }
+
+// Ready turns on the hotkeys and the menu; before it only Quit works.
+func Ready() { C.od_tray_ready() }
 
 // PopMenu shows the tray's menu at the pointer.
 func PopMenu() { C.od_tray_menu() }

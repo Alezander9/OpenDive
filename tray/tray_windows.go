@@ -1,17 +1,19 @@
-// Package tray is the notification-area icon, its menu, the global hotkeys,
-// and the field over the Mainplane mark where the user types an instruction.
-// It owns the app's main thread.
+// Package tray is the taskbar button, the notification-area icon, its menu,
+// the global hotkeys, and the field over the Mainplane mark where the user
+// types an instruction. It owns the app's main thread.
 package tray
 
 import (
 	"math"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"unicode/utf16"
 	"unsafe"
 
 	"github.com/Alezander9/OpenDive/input"
+	"github.com/Alezander9/OpenDive/overlay"
 )
 
 func init() { runtime.LockOSThread() } // the tray's window lives on the main thread
@@ -28,6 +30,8 @@ type Menu struct {
 }
 
 var menu Menu
+
+var ready atomic.Bool // Ready ran
 
 var (
 	user32               = syscall.NewLazyDLL("user32.dll")
@@ -57,7 +61,11 @@ var (
 	pOpenClipboard       = user32.NewProc("OpenClipboard")
 	pCloseClipboard      = user32.NewProc("CloseClipboard")
 	pGetClipboardData    = user32.NewProc("GetClipboardData")
+	pSendMessage         = user32.NewProc("SendMessageW")
+	pSetWinEventHook     = user32.NewProc("SetWinEventHook")
+	pGetClassName        = user32.NewProc("GetClassNameW")
 	pShellNotifyIcon     = syscall.NewLazyDLL("shell32.dll").NewProc("Shell_NotifyIconW")
+	pSHCreateMemStream   = syscall.NewLazyDLL("shlwapi.dll").NewProc("SHCreateMemStream")
 	pGlobalLock          = syscall.NewLazyDLL("kernel32.dll").NewProc("GlobalLock")
 	pGlobalUnlock        = syscall.NewLazyDLL("kernel32.dll").NewProc("GlobalUnlock")
 	pGetModuleHandle     = syscall.NewLazyDLL("kernel32.dll").NewProc("GetModuleHandleW")
@@ -81,8 +89,9 @@ const (
 
 var t struct {
 	hwnd, field uintptr
+	button      uintptr // the minimized window behind the taskbar button
 	listening   bool
-	prev        uintptr // the window the user was in before the field
+	user        uintptr // the window the user works in: the last active one but ours and the taskbar's
 	text        []rune
 	s, W        float64 // pixels per point, screen width in points
 	g, dc, img  uintptr
@@ -129,6 +138,14 @@ func Run(m Menu, main func()) {
 	nid := notifyIcon(0x1 | 0x2 | 0x4)                      // MESSAGE, ICON, TIP
 	pShellNotifyIcon.Call(0, uintptr(unsafe.Pointer(&nid))) // NIM_ADD
 
+	t.user, _, _ = pGetForeground.Call()
+	pSetWinEventHook.Call(3, 3, 0, syscall.NewCallback(activated), 0, 0, 2) // EVENT_SYSTEM_FOREGROUND; OUTOFCONTEXT, SKIPOWNPROCESS
+	// The taskbar button is a window that stays minimized. APPWINDOW; CAPTION, SYSMENU, MINIMIZEBOX.
+	t.button, _, _ = pCreateWindow.Call(0x40000, cls, wstr("OpenDive"), 0xCA0000, 0, 0, 0, 0, 0, 0, inst, 0)
+	pSendMessage.Call(t.button, 0x80, 0, icon(32)) // WM_SETICON: small, big
+	pSendMessage.Call(t.button, 0x80, 1, icon(64))
+	pShowWindow.Call(t.button, 7) // SHOWMINNOACTIVE: the user's window stays active
+
 	hook := syscall.NewCallback(keyHook)
 	if h, _, _ := pSetWindowsHookEx.Call(13, hook, inst, 0); h == 0 {
 		println("opendive: no keyboard hook; use the tray icon to type")
@@ -160,7 +177,7 @@ type nidW struct {
 }
 
 func notifyIcon(flags uint32) nidW {
-	nid := nidW{hwnd: t.hwnd, id: 1, flags: flags, cbMsg: msgIcon, icon: icon()}
+	nid := nidW{hwnd: t.hwnd, id: 1, flags: flags, cbMsg: msgIcon, icon: icon(32)}
 	nid.size = uint32(unsafe.Sizeof(nid))
 	tip := "OpenDive (ctrl+space types, esc esc stops)"
 	if t.listening {
@@ -170,14 +187,19 @@ func notifyIcon(flags uint32) nidW {
 	return nid
 }
 
-var icons = map[bool]uintptr{}
+type iconKey struct {
+	n         int
+	listening bool
+}
 
-// icon is a 32 px disc, blue, white while listening, with "OD".
-func icon() uintptr {
-	if h, ok := icons[t.listening]; ok {
+var icons = map[iconKey]uintptr{}
+
+// icon is the mark on a white disc of n px, with a blue edge while listening.
+func icon(n int) uintptr {
+	k := iconKey{n, t.listening}
+	if h, ok := icons[k]; ok {
 		return h
 	}
-	const n = 32
 	var bits, img, g uintptr
 	bi := struct {
 		size        uint32
@@ -186,30 +208,36 @@ func icon() uintptr {
 		compr, sz   uint32
 		xp, yp      int32
 		used, imp   uint32
-	}{size: 40, w: n, h: -n, planes: 1, bpp: 32}
+	}{size: 40, w: int32(n), h: -int32(n), planes: 1, bpp: 32}
 	dc, _, _ := pCreateCompatibleDC.Call(0)
 	bmp, _, _ := pCreateDIBSection.Call(dc, uintptr(unsafe.Pointer(&bi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
-	gp("GdipCreateBitmapFromScan0", n, n, n*4, 0xE200B, bits, uintptr(unsafe.Pointer(&img)))
+	gp("GdipCreateBitmapFromScan0", uintptr(n), uintptr(n), uintptr(n*4), 0xE200B, bits, uintptr(unsafe.Pointer(&img)))
 	gp("GdipGetImageGraphicsContext", img, uintptr(unsafe.Pointer(&g)))
 	gp("GdipSetSmoothingMode", g, 4)
-	gp("GdipSetTextRenderingHint", g, 4)
-	bg, fg := uintptr(0xFF0087A4), uintptr(0xFFFFFFFF)
+	gp("GdipScaleWorldTransform", g, f(float64(n)/32), f(float64(n)/32), 0)
+	in := 0.0
 	if t.listening {
-		bg, fg = fg, bg
+		fillEllipse(g, 0xFF0A84FF, 0, 0, 32, 32)
+		in = 3
 	}
-	fillEllipse(g, bg, 1, 1, 30, 30)
-	text(g, "OD", "Segoe UI Semibold", 13, fg, 0, 6, 32, 22, true)
+	fillEllipse(g, 0xFFFFFFFF, in, in, 32-2*in, 32-2*in)
+	var st, mark uintptr
+	st, _, _ = pSHCreateMemStream.Call(uintptr(unsafe.Pointer(&overlay.MarkPNG[0])), uintptr(len(overlay.MarkPNG)))
+	gp("GdipCreateBitmapFromStream", st, uintptr(unsafe.Pointer(&mark)))
+	gp("GdipSetInterpolationMode", g, 7) // high quality bicubic
+	gp("GdipDrawImageRect", g, mark, f(5), f(5), f(22), f(22))
+	gp("GdipDisposeImage", mark)
 	gp("GdipFlush", g, 1)
 	gp("GdipDeleteGraphics", g)
 	gp("GdipDisposeImage", img)
-	mask, _, _ := pCreateBitmap.Call(n, n, 1, 1, 0)
+	mask, _, _ := pCreateBitmap.Call(uintptr(n), uintptr(n), 1, 1, 0)
 	ii := struct {
 		isIcon     int32
 		x, y       uint32
 		mask, colr uintptr
 	}{isIcon: 1, mask: mask, colr: bmp}
 	h, _, _ := pCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
-	icons[t.listening] = h
+	icons[k] = h
 	return h
 }
 
@@ -243,13 +271,10 @@ func font(family string, size float64) uintptr {
 
 type rectF struct{ X, Y, W, H float32 }
 
-// text draws s in a box, one line; centered when center, and returns its width.
-func text(g uintptr, s, family string, size float64, col uintptr, x, y, w, h float64, center bool) float64 {
+// text draws s in a box, one line, and returns its width.
+func text(g uintptr, s, family string, size float64, col uintptr, x, y, w, h float64) float64 {
 	var sf, br uintptr
 	gp("GdipCreateStringFormat", 0x1000, 0, uintptr(unsafe.Pointer(&sf))) // NoWrap
-	if center {
-		gp("GdipSetStringFormatAlign", sf, 1)
-	}
 	r, out := rectF{float32(x), float32(y), float32(w), float32(h)}, rectF{}
 	ft := font(family, size)
 	gp("GdipMeasureString", g, wstr(s), ^uintptr(0), ft, uintptr(unsafe.Pointer(&r)), sf, uintptr(unsafe.Pointer(&out)), 0, 0)
@@ -309,6 +334,14 @@ func wndProc(h, m, wp, lp uintptr) uintptr {
 	case h == t.hwnd && m == msgMenu:
 		popMenu()
 		return 0
+	case h == t.button && (m == 0x13 || m == 0x112 && wp&0xFFF0 == 0xF120): // WM_QUERYOPEN, SC_RESTORE: it stays minimized
+		return 0
+	case h == t.button && m == 0x06 && wp&0xFFFF != 0: // WM_ACTIVATE, posted: the button takes the keyboard after this
+		pPostMessage.Call(t.hwnd, msgTyping, 0, 0)
+		return 0
+	case h == t.button && m == 0x10: // WM_CLOSE: "Close window"
+		menu.Quit()
+		return 0
 	case h == t.field:
 		if r, ok := fieldProc(m, wp, lp); ok {
 			return r
@@ -318,7 +351,23 @@ func wndProc(h, m, wp, lp uintptr) uintptr {
 	return r
 }
 
+// activated keeps the window the user works in. A click on our icons makes the
+// taskbar or its overflow active first; those are not it.
+func activated(_, _, h, _, _, _, _ uintptr) uintptr {
+	var b [64]uint16
+	pGetClassName.Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+	switch syscall.UTF16ToString(b[:]) {
+	case "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland", "XamlExplorerHostIslandWindow", "ForegroundStaging":
+	default:
+		t.user = h
+	}
+	return 0
+}
+
 func toggleListen() {
+	if !ready.Load() {
+		return
+	}
 	t.listening = !t.listening
 	nid := notifyIcon(0x2 | 0x4)
 	pShellNotifyIcon.Call(1, uintptr(unsafe.Pointer(&nid))) // NIM_MODIFY
@@ -328,14 +377,17 @@ func toggleListen() {
 
 func popMenu() {
 	m, _, _ := pCreatePopupMenu.Call()
-	check := uintptr(0)
+	off, check := uintptr(0), uintptr(0)
+	if !ready.Load() {
+		off = 0x1 // MF_GRAYED
+	}
 	if t.listening {
 		check = 0x8 // MF_CHECKED
 	}
-	pAppendMenu.Call(m, 0, 1, wstr("Type an instruction  (ctrl+space)"))
-	pAppendMenu.Call(m, check, 2, wstr("Listening  (ctrl+alt+space)"))
-	pAppendMenu.Call(m, 0, 3, wstr("Clear drawings"))
-	pAppendMenu.Call(m, 0, 4, wstr("Stop all tasks  (esc esc)"))
+	pAppendMenu.Call(m, off, 1, wstr("Type an instruction  (ctrl+space)"))
+	pAppendMenu.Call(m, off|check, 2, wstr("Listening  (ctrl+alt+space)"))
+	pAppendMenu.Call(m, off, 3, wstr("Clear drawings"))
+	pAppendMenu.Call(m, off, 4, wstr("Stop all tasks  (esc esc)"))
 	pAppendMenu.Call(m, 0x800, 0, 0) // separator
 	pAppendMenu.Call(m, 0, 5, wstr("Quit OpenDive"))
 	var pt [2]int32
@@ -343,6 +395,9 @@ func popMenu() {
 	input.Foreground(t.hwnd)                                                                      // else the menu does not close on a click elsewhere
 	id, _, _ := pTrackPopupMenu.Call(m, 0x100|0x80, uintptr(pt[0]), uintptr(pt[1]), 0, t.hwnd, 0) // RETURNCMD, NONOTIFY
 	pDestroyMenu.Call(m)
+	if fg, _, _ := pGetForeground.Call(); fg == t.hwnd { // not when a click elsewhere closed the menu
+		input.Foreground(t.user)
+	}
 	switch id {
 	case 1:
 		openTyping()
@@ -366,6 +421,9 @@ func OpenTyping() { pPostMessage.Call(t.hwnd, msgTyping, 0, 0) }
 // Grants is true: Windows needs no permission grants for capture and input.
 func Grants() bool { return true }
 
+// Ready turns on the typing field, listening and the menu; before it only Quit works.
+func Ready() { ready.Store(true) }
+
 // PopMenu shows the tray's menu at the pointer.
 func PopMenu() { pPostMessage.Call(t.hwnd, msgMenu, 0, 0) }
 
@@ -373,6 +431,9 @@ func PopMenu() { pPostMessage.Call(t.hwnd, msgMenu, 0, 0) }
 // center; Return sends it, Esc or a click elsewhere closes it, and the focus
 // goes back to the window the user was in.
 func openTyping() {
+	if !ready.Load() {
+		return
+	}
 	if t.field == 0 {
 		t.s = input.Scale()
 		t.W, _ = input.Size()
@@ -398,9 +459,6 @@ func openTyping() {
 		gp("GdipSetTextRenderingHint", t.g, 4)
 		gp("GdipScaleWorldTransform", t.g, f(t.s), f(t.s), 0)
 	}
-	if fg, _, _ := pGetForeground.Call(); fg != t.field && fg != t.hwnd {
-		t.prev = fg
-	}
 	drawField()
 	pShowWindow.Call(t.field, 5)
 	pSetWindowPos.Call(t.field, ^uintptr(0), 0, 0, 0, 0, 0x1|0x2) // topmost, over the mark
@@ -410,9 +468,7 @@ func openTyping() {
 func closeTyping() {
 	pShowWindow.Call(t.field, 0)
 	t.text = nil
-	if t.prev != 0 {
-		input.Foreground(t.prev)
-	}
+	input.Foreground(t.user)
 }
 
 // drawField draws the pill: the text (its end, when long) or the placeholder,
@@ -436,14 +492,14 @@ func drawField() {
 	tw := fieldW - 84
 	s := string(t.text)
 	if s == "" {
-		text(g, "Talk or type", "Segoe UI", 13, 0xFF8E8E93, 16, 9, tw, 20, false)
+		text(g, "Talk or type", "Segoe UI", 13, 0xFF8E8E93, 16, 9, tw, 20)
 		fillRect(g, 0xFF1C1C1E, 16, 10, 1, 17)
 	} else {
 		r := t.text
 		for len(r) > 0 && measure(g, string(r)) > tw-4 {
 			r = r[1:]
 		}
-		w := text(g, string(r), "Segoe UI", 13, 0xFF1C1C1E, 16, 9, tw, 20, false)
+		w := text(g, string(r), "Segoe UI", 13, 0xFF1C1C1E, 16, 9, tw, 20)
 		fillRect(g, 0xFF1C1C1E, 16+w, 10, 1, 17)
 	}
 	mic := uintptr(0xFF595959)
@@ -487,8 +543,9 @@ func fieldProc(m, wp, lp uintptr) (uintptr, bool) {
 		if wp&0xFFFF == 0 { // a click elsewhere
 			pShowWindow.Call(t.field, 0)
 			t.text = nil
+			return 0, true
 		}
-		return 0, true
+		return 0, false // DefWindowProc gives it the keyboard
 	case 0x0100: // WM_KEYDOWN
 		switch {
 		case wp == 0x0D: // return

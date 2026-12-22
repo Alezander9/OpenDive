@@ -1,39 +1,49 @@
 #import <AppKit/AppKit.h>
-#import <AVFoundation/AVFoundation.h>
 #import <ApplicationServices/ApplicationServices.h>
+#include <unistd.h>
 
-// od_grants checks Screen Recording, Accessibility and Microphone. It asks for
-// what was never asked (macOS then lists OpenDive in those settings), shows what
-// is missing and can open its settings. It returns 0 when OpenDive cannot run:
-// Screen Recording or Accessibility is off.
-int od_grants(void) {
-	__block int ok = 1;
+// alert shows what is off. Its first button opens that pane of Settings; it
+// returns whether the user took the second button instead.
+static BOOL alert(NSString *title, NSString *text, NSString *pane, NSString *other) {
+	__block BOOL second;
 	dispatch_sync(dispatch_get_main_queue(), ^{
-		NSMutableArray *miss = [NSMutableArray new];
-		NSString *pane = nil;
-		if (!CGPreflightScreenCaptureAccess()) {
-			CGRequestScreenCaptureAccess();
-			[miss addObject:@"Screen Recording"], pane = @"Privacy_ScreenCapture", ok = 0;
-		}
-		if (!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES})) {
-			[miss addObject:@"Accessibility"], pane = pane ?: @"Privacy_Accessibility", ok = 0;
-		}
-		AVAuthorizationStatus mic = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
-		if (mic == AVAuthorizationStatusNotDetermined) [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {}];
-		if (mic == AVAuthorizationStatusDenied || mic == AVAuthorizationStatusRestricted) {
-			[miss addObject:@"Microphone"], pane = pane ?: @"Privacy_Microphone";
-		}
-		if (!miss.count) return;
 		NSAlert *a = [NSAlert new];
-		a.messageText = [@"OpenDive needs " stringByAppendingString:[miss componentsJoinedByString:@", "]];
-		a.informativeText = ok ? @"Without the microphone OpenDive cannot listen; typing works. Turn OpenDive on in System Settings > Privacy & Security > Microphone."
-		                       : @"Turn OpenDive on in System Settings > Privacy & Security for each, then open OpenDive again. Screen Recording is in Screen & System Audio Recording.";
+		a.messageText = title;
+		a.informativeText = text;
 		[a addButtonWithTitle:@"Open Settings"];
-		[a addButtonWithTitle:ok ? @"Continue" : @"Quit"];
+		[a addButtonWithTitle:other];
 		[NSApp activateIgnoringOtherApps:YES];
-		if ([a runModal] == NSAlertFirstButtonReturn)
-			[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:[@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:pane]]];
+		second = [a runModal] != NSAlertFirstButtonReturn;
+		if (!second) [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:[@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:pane]]];
 	});
-	return ok;
+	return second;
 }
 
+static void waitFor(const char *grant) {
+	fprintf(stderr, "opendive: waiting for a permission: turn OpenDive on in System Settings > Privacy & Security > %s\n", grant);
+}
+
+// od_grants returns when Screen Recording and Accessibility are on, or 0 when
+// the user quits. It asks for one at a time and waits: macOS shows its
+// permission prompts one after the other, and lists an app under Screen
+// Recording only once that prompt has had its turn. So nothing else may ask
+// before it, and no alert of ours may cover it.
+int od_grants(void) {
+	if (!CGPreflightScreenCaptureAccess()) {
+		NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+		BOOL asked = [d boolForKey:@"askedScreen"];
+		[d setBool:YES forKey:@"askedScreen"];
+		CGRequestScreenCaptureAccess();
+		waitFor("Screen & System Audio Recording"); // before the alert: a coding agent reads the log
+		// macOS prompts only the first time; its prompt opens Settings itself.
+		if (asked && alert(@"OpenDive needs Screen Recording",
+			@"Turn OpenDive on in System Settings > Privacy & Security > Screen & System Audio Recording. If it is not in the list, add it with the + button: it is in Applications.",
+			@"Privacy_ScreenCapture", @"Quit")) return 0;
+		while (!CGPreflightScreenCaptureAccess()) usleep(500000);
+	}
+	if (!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES})) {
+		waitFor("Accessibility");
+		while (!AXIsProcessTrusted()) usleep(500000);
+	}
+	return 1;
+}

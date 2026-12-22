@@ -112,12 +112,14 @@ static const double penSpeed = 800; // points a second
 @interface HudView : NSView
 @property NSPoint intent, sayAt;
 @property NSDate *intentAt, *saidAt, *heardAt;
-@property NSString *say, *heard, *stats;
-@property BOOL thinking, listening, heardFinal, task;
+@property NSString *say, *heard, *stats, *status, *hint, *trouble;
+@property BOOL thinking, working, listening, heardFinal, task;
 @end
 
 static NSImage *markImage; // the Mainplane mark
-static const double markY = 58, taskH = 24, pillY = markY + 19; // the mark's center, the task pill's height, and the top of the pills under the mark
+static const double markY = 58, markR = 18, taskH = 24, pillY = markY + markR + 4; // the mark's center and radius, the task pill's height, and the top of the pills under the mark
+
+static NSColor *hairline(void) { return [NSColor colorWithWhite:0 alpha:0.25]; }
 
 // pill draws t in font f and color c on a dark rounded platter centered on
 // cx, wrapped at maxW, kept on screen; its top at y, or its bottom when up.
@@ -129,6 +131,19 @@ static void pill(NSString *t, NSFont *f, NSColor *c, double cx, double y, double
 	[[NSColor colorWithWhite:0.1 alpha:0.8] setFill];
 	[[NSBezierPath bezierPathWithRoundedRect:b xRadius:MIN(h / 2, 16) yRadius:MIN(h / 2, 16)] fill];
 	[t drawWithRect:NSInsetRect(b, 14, 6) options:NSStringDrawingUsesLineFragmentOrigin attributes:at];
+}
+
+// whitePill draws t small on a white platter centered on cx, its top at y, and
+// returns its bottom. The hairline shows the platter on a white screen.
+static double whitePill(NSString *t, NSColor *c, double cx, double y, double maxW) {
+	NSDictionary *at = @{NSFontAttributeName: [NSFont systemFontOfSize:12], NSForegroundColorAttributeName: c};
+	NSSize sz = [t boundingRectWithSize:NSMakeSize(maxW, 1e4) options:NSStringDrawingUsesLineFragmentOrigin attributes:at].size;
+	double w = ceil(sz.width), h = ceil(sz.height), pad = 4, r = MIN(h / 2 + pad, 12);
+	NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - w / 2 - 10, y, w + 20, h + 2 * pad) xRadius:r yRadius:r];
+	[[NSColor colorWithWhite:1 alpha:0.96] setFill], [p fill];
+	[hairline() setStroke], [p stroke];
+	[t drawWithRect:NSMakeRect(cx - w / 2, y + pad, w, h) options:NSStringDrawingUsesLineFragmentOrigin attributes:at];
+	return y + h + 2 * pad;
 }
 
 @implementation HudView
@@ -146,40 +161,38 @@ static void pill(NSString *t, NSFont *f, NSColor *c, double cx, double y, double
 		pill(self.say, [NSFont systemFontOfSize:18 weight:NSFontWeightMedium], NSColor.whiteColor, at ? self.sayAt.x : W / 2, at ? self.sayAt.y : H - 60, W * 0.4, !at, self.bounds.size);
 	}
 	// The top area: the stats over the mark; under it the task pill (its own
-	// window) and the user's words while listening, each hugging its text.
+	// window), what is wrong, the user's words or the state, and the hint, each hugging its text.
 	double cx = W / 2;
 	if (self.stats.length) {
 		NSDictionary *at = @{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular], NSForegroundColorAttributeName: [NSColor colorWithWhite:0.42 alpha:1]};
 		NSSize sz = [self.stats sizeWithAttributes:at];
 		[[NSColor colorWithWhite:1 alpha:0.85] setFill];
-		[[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - sz.width / 2 - 7, markY - 34, sz.width + 14, sz.height + 4) xRadius:8 yRadius:8] fill];
-		[self.stats drawAtPoint:NSMakePoint(cx - sz.width / 2, markY - 32) withAttributes:at];
+		[[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - sz.width / 2 - 7, markY - markR - 19, sz.width + 14, sz.height + 4) xRadius:8 yRadius:8] fill];
+		[self.stats drawAtPoint:NSMakePoint(cx - sz.width / 2, markY - markR - 17) withAttributes:at];
 	}
-	if (self.listening) { // the user's words as they are heard, held 3 s after the utterance ends: small and gray, unlike the model's captions
-		NSString *t = self.heard.length && (!self.heardFinal || -self.heardAt.timeIntervalSinceNow < 3) ? self.heard : @"Listening…";
-		if (t.length > 160) t = [@"…" stringByAppendingString:[t substringFromIndex:t.length - 160]];
-		NSDictionary *at = @{NSFontAttributeName: [NSFont systemFontOfSize:12], NSForegroundColorAttributeName: [NSColor colorWithWhite:0.43 alpha:1]};
-		NSSize sz = [t boundingRectWithSize:NSMakeSize(W * 0.3, 1e4) options:NSStringDrawingUsesLineFragmentOrigin attributes:at].size;
-		double top = self.task ? pillY + taskH + 4 : pillY, pad = 4;
-		NSRect b = NSMakeRect(cx - ceil(sz.width) / 2 - 10, top, ceil(sz.width) + 20, ceil(sz.height) + 2 * pad);
-		[[NSColor colorWithWhite:1 alpha:0.96] setFill];
-		[[NSBezierPath bezierPathWithRoundedRect:b xRadius:MIN(b.size.height / 2, 12) yRadius:MIN(b.size.height / 2, 12)] fill];
-		[t drawWithRect:NSMakeRect(b.origin.x + 10, top + pad, ceil(sz.width), ceil(sz.height)) options:NSStringDrawingUsesLineFragmentOrigin attributes:at];
-	}
+	double top = self.task ? pillY + taskH + 4 : pillY;
+	if (self.trouble.length) top = whitePill(self.trouble, [NSColor colorWithSRGBRed:0.77 green:0.12 blue:0.1 alpha:1], cx, top, W * 0.3) + 4;
+	// The user's words as they are heard, held 3 s after the utterance ends: small and gray, unlike the model's captions.
+	NSString *t = self.working ? @"Working" : self.status;
+	if (self.heard.length && (!self.heardFinal || -self.heardAt.timeIntervalSinceNow < 3)) t = self.heard;
+	else if (self.task || self.trouble.length) t = nil;
+	if (t.length > 160) t = [@"…" stringByAppendingString:[t substringFromIndex:t.length - 160]];
+	if (t.length) top = whitePill(t, [NSColor colorWithWhite:0.43 alpha:1], cx, top, W * 0.3) + 4;
+	if (self.hint.length) whitePill(self.hint, [NSColor colorWithWhite:0.11 alpha:1], cx, top, W * 0.4);
 	double now = NSDate.date.timeIntervalSince1970;
 	if (self.listening || self.thinking) { // a blue glow; it breathes while listening
-		double r = 25 + (self.listening && !self.thinking ? 4 * sin(now * 4) : 0);
+		double r = markR + 10 + (self.listening && !self.thinking ? 4 * sin(now * 4) : 0);
 		NSGradient *g = [[NSGradient alloc] initWithColors:@[[NSColor colorWithSRGBRed:0.27 green:0.75 blue:1 alpha:0.85], [NSColor colorWithSRGBRed:0 green:0.53 blue:0.64 alpha:0]]];
 		[g drawFromCenter:NSMakePoint(cx, markY) radius:0 toCenter:NSMakePoint(cx, markY) radius:r options:0];
 	}
-	[[NSColor colorWithWhite:1 alpha:self.listening || self.thinking || self.task ? 1 : 0.6] setFill];
-	[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 15, markY - 15, 30, 30)] fill];
-	[markImage drawInRect:NSMakeRect(cx - 10, markY - 10, 20, 20) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
-		fraction:self.listening || self.thinking || self.task ? 1 : 0.6 respectFlipped:YES hints:nil];
+	NSBezierPath *disc = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - markR, markY - markR, 2 * markR, 2 * markR)];
+	[NSColor.whiteColor setFill], [disc fill];
+	[hairline() setStroke], [disc stroke];
+	[markImage drawInRect:NSMakeRect(cx - 12, markY - 12, 24, 24) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
 	if (self.thinking) { // a light ring turns around the mark
 		double a = fmod(now * 360, 360);
 		NSBezierPath *ring = [NSBezierPath bezierPath];
-		[ring appendBezierPathWithArcWithCenter:NSMakePoint(cx, markY) radius:18 startAngle:a endAngle:a + 300 clockwise:NO];
+		[ring appendBezierPathWithArcWithCenter:NSMakePoint(cx, markY) radius:markR + 3 startAngle:a endAngle:a + 300 clockwise:NO];
 		ring.lineWidth = 2;
 		[[NSColor colorWithSRGBRed:0.47 green:0.86 blue:1 alpha:0.95] setStroke];
 		[ring stroke];
@@ -241,6 +254,7 @@ static NSPanel *panel(NSView *v) {
 	NSRect f = NSScreen.screens[0].frame;
 	NSPanel *p = [[NSPanel alloc] initWithContentRect:f styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
 	p.opaque = NO, p.backgroundColor = NSColor.clearColor, p.hasShadow = NO, p.ignoresMouseEvents = YES;
+	p.hidesOnDeactivate = NO, p.canHide = NO; // the overlay stays when the user's app is the active one
 	p.level = NSPopUpMenuWindowLevel; // ScreenCaptureKit cannot leave out a window at screen-saver level
 	p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
 		NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
@@ -263,8 +277,8 @@ void od_overlay_init(const char *svg) {
 		MarkView *mark = [MarkView new];
 		markPanel = panel(mark);
 		NSRect s = NSScreen.screens[0].frame;
-		[markPanel setFrame:NSMakeRect(NSMidX(s) - 15, NSMaxY(s) - markY - 15, 30, 30) display:NO];
-		mark.frame = NSMakeRect(0, 0, 30, 30);
+		[markPanel setFrame:NSMakeRect(NSMidX(s) - markR, NSMaxY(s) - markY - markR, 2 * markR, 2 * markR) display:NO];
+		mark.frame = NSMakeRect(0, 0, 2 * markR, 2 * markR);
 		markPanel.ignoresMouseEvents = NO, markPanel.sharingType = NSWindowSharingNone;
 		[hudPanel orderFrontRegardless]; // the HUD draws the mark over its click target
 		// Redraw the HUD while something on it moves or fades, and the ink while a pen draws.
@@ -294,9 +308,12 @@ void od_hud(int what, double x, double y, const char *c) {
 		case 0: hudView.intent = NSMakePoint(x, y), hudView.intentAt = NSDate.date; break;
 		case 1: hudView.say = t, hudView.sayAt = NSMakePoint(x, y), hudView.saidAt = NSDate.date; break;
 		case 2: hudView.thinking = x != 0; break;
-		case 3: hudView.listening = x != 0, hudView.heard = nil; break;
+		case 3: hudView.status = t, hudView.listening = x != 0, hudView.heard = nil; break;
 		case 4: hudView.heard = t, hudView.heardFinal = x != 0, hudView.heardAt = NSDate.date; break;
 		case 5: hudView.stats = t; break;
+		case 6: hudView.hint = t; break;
+		case 7: hudView.trouble = t; break;
+		case 8: hudView.working = x != 0; break;
 		}
 		hudView.needsDisplay = YES;
 	});

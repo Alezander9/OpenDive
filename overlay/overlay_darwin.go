@@ -21,7 +21,7 @@ import (
 
 // New opens the overlay windows. The app's run loop must be running (tray.Run).
 func New() *Overlay {
-	cs := C.CString(markSVG)
+	cs := C.CString(MarkSVG)
 	defer C.free(unsafe.Pointer(cs))
 	C.od_overlay_init(cs)
 	return &Overlay{}
@@ -48,15 +48,18 @@ const (
 	hudIntent = iota
 	hudSay
 	hudThinking
-	hudListening
+	hudStatus
 	hudHeard
 	hudStats
+	hudHint
+	hudTrouble
+	hudWorking
 )
 
-// markSVG is the Mainplane mark (pkg/web/favicon.svg of the mainplane repo).
+// MarkSVG is the Mainplane mark (pkg/web/favicon.svg of the mainplane repo).
 //
 //go:embed mark.svg
-var markSVG string
+var MarkSVG string
 
 func hud(what int, x, y float64, text string) {
 	cs := C.CString(text)
@@ -71,8 +74,14 @@ func (o *Overlay) Intent(x, y float64) { hud(hudIntent, x, y, "") }
 // center when x is negative.
 func (o *Overlay) Say(x, y float64, text string) { hud(hudSay, x, y, text) }
 
-// Listening shows whether speech is on.
-func (o *Overlay) Listening(on bool) { hud(hudListening, map[bool]float64{true: 1}[on], 0, "") }
+// Status is the state shown under the mark when no task runs, such as
+// "Listening"; the mark breathes while the mic is live.
+func (o *Overlay) Status(text string, live bool) {
+	hud(hudStatus, map[bool]float64{true: 1}[live], 0, text)
+}
+
+// Working shows "Working" instead of the status.
+func (o *Overlay) Working(on bool) { hud(hudWorking, map[bool]float64{true: 1}[on], 0, "") }
 
 // Heard shows the utterance being heard, live.
 func (o *Overlay) Heard(text string, final bool) {
@@ -83,6 +92,12 @@ func (o *Overlay) Heard(text string, final bool) {
 func (o *Overlay) Stats(usd, ms float64) {
 	hud(hudStats, 0, 0, fmt.Sprintf("$%.2f   %.0f ms", usd, ms))
 }
+
+// Trouble shows what is wrong, under the mark, until "" hides it.
+func (o *Overlay) Trouble(text string) { hud(hudTrouble, 0, 0, text) }
+
+// Hint shows how to start, under the mark; "" hides it.
+func (o *Overlay) Hint(text string) { hud(hudHint, 0, 0, text) }
 
 var taskStop func()
 

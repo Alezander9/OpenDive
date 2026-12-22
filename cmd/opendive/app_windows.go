@@ -7,7 +7,10 @@ import (
 )
 
 // trayMenu is where the startup line sends the user to quit.
-const trayMenu = "the OD icon's menu in the notification area"
+const trayMenu = "its taskbar icon"
+
+// micOff is the state shown while the user has the microphone off.
+const micOff = "Microphone off, Ctrl+Alt+Space to talk"
 
 // relaunch never starts OpenDive again on Windows (it needs no permissions),
 // but the app build (a windowsgui exe, go run ./build) has no stderr unless

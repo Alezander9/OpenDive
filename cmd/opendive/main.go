@@ -78,7 +78,7 @@ func main() {
 	keyFile := flag.String("key", "", "file with the provider's key (default: the one setkey saved)")
 	period := flag.Duration("tick", 250*time.Millisecond, "the length of a tick")
 	ctxCap := flag.Int("cap", 32000, "rebuild the context past this many tokens")
-	listenOn := flag.Bool("listen", false, "start with listening on")
+	listenOn := flag.Bool("listen", true, "start with the microphone on")
 	words := flag.String("words", "", "comma-separated names and words that speech should expect")
 	configKey := config(filepath.Join(home, ".opendive", "config"))
 	flag.Parse()
@@ -128,7 +128,7 @@ func main() {
 		Quit:   quit,
 	}, func() {
 		if !tray.Grants() {
-			fail(fmt.Errorf("missing permissions"))
+			quit()
 		}
 		ov = overlay.New()
 		ov.OnMark(func(menu bool) {
@@ -138,6 +138,7 @@ func main() {
 				tray.OpenTyping()
 			}
 		})
+		ov.Status("Connecting", false)
 		sw, sh := input.Size()
 		lg, err := log.Open(*dir, map[string]any{"model": *modelName, "tier": *tier, "effort": *effort, "width": *width, "screen": []float64{sw, sh}})
 		if err != nil {
@@ -154,9 +155,14 @@ func main() {
 		if err := capture.Start(*width, *fps, ov.InkWindow(), loop.Frame); err != nil {
 			fail(err)
 		}
+		tray.Ready()
+		ov.Hint("Ctrl+Space to type") // until the user first types or speaks
 		if *listenOn {
 			tray.ToggleListen()
+		} else {
+			ov.Status(micOff, false)
 		}
+		fmt.Fprintln(os.Stderr, "opendive: ready")
 		go func() {
 			sc := bufio.NewScanner(os.Stdin)
 			for sc.Scan() {
@@ -186,20 +192,25 @@ func listen(loop **tick.Loop, ov **overlay.Overlay, words []string) (set func(bo
 		go func() {
 			mu.Lock()
 			defer mu.Unlock()
-			(*ov).Listening(on)
 			if stop != nil {
 				stop()
 				stop = nil
 			}
 			if !on {
 				fmt.Fprintln(os.Stderr, "opendive: listening off")
+				(*ov).Status(micOff, false)
 				return
 			}
-			fmt.Fprintln(os.Stderr, "opendive: listening on")
+			(*ov).Status("Connecting", false)
 			var err error
-			if stop, err = speech.Listen(words, func(string) {}, func(w speech.Words) { (*loop).Words(w); (*ov).Heard(w.Text, w.Final) }); err != nil {
-				fmt.Fprintln(os.Stderr, "opendive:", err)
+			stop, err = speech.Listen(words, func(s string) { (*ov).Status(s, false) }, func(w speech.Words) { (*loop).Words(w); (*ov).Heard(w.Text, w.Final) })
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "opendive: not listening:", err)
+				(*ov).Status("Not listening: "+err.Error()+". You can type.", false)
+				return
 			}
+			fmt.Fprintln(os.Stderr, "opendive: listening")
+			(*ov).Status("Listening", true)
 		}()
 	}, mute
 }

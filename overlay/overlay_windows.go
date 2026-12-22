@@ -24,8 +24,10 @@ import (
 // clicks, left out of capture). The HUD lies over the other two and draws the
 // mark; clicks fall through it to them.
 
+// MarkPNG is the Mainplane mark.
+//
 //go:embed mark.png
-var markPNG []byte
+var MarkPNG []byte
 
 var (
 	user32                 = syscall.NewLazyDLL("user32.dll")
@@ -235,7 +237,8 @@ func polyline(p uintptr, n []float64, length float64) (done bool, tx, ty float64
 const (
 	markY  = 58.0
 	taskH  = 24.0
-	pillY  = markY + 19
+	markR  = 18.0
+	pillY  = markY + markR + 4
 	penPPS = 800.0 // pen speed, points a second
 )
 
@@ -247,8 +250,10 @@ var ui struct {
 	intentX, intentY           float64
 	intentAt, saidAt, heardAt  time.Time
 	say, heard, stats, task    string
+	status, hint, trouble      string
 	sayX, sayY                 float64
 	thinking, listening, final bool
+	working                    bool
 	inkDrawing                 bool
 }
 
@@ -298,7 +303,7 @@ func uiThread() {
 	win.W, win.H = input.Size()
 	pw, ph := int(math.Round(win.W*win.s)), int(math.Round(win.H*win.s))
 
-	if img, err := png.Decode(bytes.NewReader(markPNG)); err == nil {
+	if img, err := png.Decode(bytes.NewReader(MarkPNG)); err == nil {
 		rgba := image.NewRGBA(img.Bounds())
 		draw.Draw(rgba, rgba.Rect, img, img.Bounds().Min, draw.Src)
 		b := rgba.Rect.Size()
@@ -335,7 +340,7 @@ func uiThread() {
 		return hw
 	}
 	win.ink = mk(true, false, 0, 0, pw, ph)
-	ms := int(math.Round(30 * win.s))
+	ms := int(math.Round(2 * markR * win.s))
 	win.mark = mk(false, true, pw/2-ms/2, int(math.Round(markY*win.s))-ms/2, ms, ms)
 	win.task = mk(false, true, 0, 0, 1, 1)
 	pShowWindow.Call(win.task, 0)
@@ -344,7 +349,7 @@ func uiThread() {
 	win.hudC = newCanvas(win.hud, pw, ph, win.s)
 	mc := newCanvas(win.mark, ms, ms, win.s) // the click target: a disc too faint to see
 	mc.clear()
-	mc.fill(ellipse(15, 15, 15), Color{1, 1, 1, 1.0 / 255})
+	mc.fill(ellipse(markR, markR, markR), Color{1, 1, 1, 1.0 / 255})
 	mc.present(pw/2-ms/2, int(math.Round(markY*win.s))-ms/2)
 	drawHud()
 	drawInk()
@@ -500,6 +505,22 @@ func pill(c *canvas, t string, ft uintptr, col Color, cx, y, maxW float64, up bo
 	c.text(t, ft, col, x+14, y+6, tw+1, th+1)
 }
 
+// whitePill draws t small on a white platter centered on cx, its top at y, and
+// returns its bottom. The hairline shows the platter on a white screen.
+func whitePill(c *canvas, t string, col Color, cx, y, maxW float64) float64 {
+	ft := font("Segoe UI", 12, 0)
+	tw, th := c.measure(t, ft, maxW)
+	h := th + 8
+	p := roundRect(cx-tw/2-10, y, tw+20, h, min(h/2, 12))
+	c.fill(p, gray(1, 0.96))
+	c.stroke(p, hairline, 1)
+	freePath(p)
+	c.text(t, ft, col, cx-tw/2, y+4, tw+1, th+1)
+	return y + h
+}
+
+var hairline = gray(0, 0.25)
+
 func drawHud() {
 	uiMu.Lock()
 	u := ui
@@ -523,34 +544,39 @@ func drawHud() {
 	if u.stats != "" {
 		ft := font("Consolas", 10, 0)
 		tw, th := c.measure(u.stats, ft, 1e4)
-		p := roundRect(cx-tw/2-7, markY-34, tw+14, th+4, 8)
+		p := roundRect(cx-tw/2-7, markY-markR-19, tw+14, th+4, 8)
 		c.fill(p, gray(1, 0.85))
 		freePath(p)
-		c.text(u.stats, ft, gray(0.42, 1), cx-tw/2, markY-32, tw+1, th+1)
+		c.text(u.stats, ft, gray(0.42, 1), cx-tw/2, markY-markR-17, tw+1, th+1)
 	}
-	if u.listening { // the user's words as heard, held 3 s after the utterance ends
-		t := "Listening…"
-		if u.heard != "" && (!u.final || now.Sub(u.heardAt) < 3*time.Second) {
-			t = u.heard
-		}
-		if r := []rune(t); len(r) > 160 {
-			t = "…" + string(r[len(r)-160:])
-		}
-		ft := font("Segoe UI", 12, 0)
-		tw, th := c.measure(t, ft, W*0.3)
-		top := pillY
-		if u.task != "" {
-			top = pillY + taskH + 4
-		}
-		bh := th + 8
-		p := roundRect(cx-tw/2-10, top, tw+20, bh, min(bh/2, 12))
-		c.fill(p, gray(1, 0.96))
-		freePath(p)
-		c.text(t, ft, gray(0.43, 1), cx-tw/2, top+4, tw+1, th+1)
+	top := pillY
+	if u.task != "" {
+		top += taskH + 4
+	}
+	if u.trouble != "" {
+		top = whitePill(c, u.trouble, Color{0.77, 0.12, 0.1, 1}, cx, top, W*0.3) + 4
+	}
+	line := u.status
+	if u.working {
+		line = "Working"
+	}
+	if u.heard != "" && (!u.final || now.Sub(u.heardAt) < 3*time.Second) { // the user's words as heard, held 3 s after the utterance ends
+		line = u.heard
+	} else if u.task != "" || u.trouble != "" {
+		line = ""
+	}
+	if r := []rune(line); len(r) > 160 {
+		line = "…" + string(r[len(r)-160:])
+	}
+	if line != "" {
+		top = whitePill(c, line, gray(0.43, 1), cx, top, W*0.3) + 4
+	}
+	if u.hint != "" {
+		whitePill(c, u.hint, gray(0.11, 1), cx, top, W*0.4)
 	}
 	t := float64(now.UnixMilli()) / 1000
 	if u.listening || u.thinking { // a blue glow; it breathes while listening
-		r := 25.0
+		r := markR + 10
 		if u.listening && !u.thinking {
 			r += 4 * math.Sin(t*4)
 		}
@@ -564,20 +590,17 @@ func drawHud() {
 		gp("GdipDeleteBrush", br)
 		freePath(p)
 	}
-	alpha := 0.6
-	if u.listening || u.thinking || u.task != "" {
-		alpha = 1
-	}
-	p := ellipse(cx, markY, 15)
-	c.fill(p, gray(1, alpha))
+	p := ellipse(cx, markY, markR)
+	c.fill(p, gray(1, 1))
+	c.stroke(p, hairline, 1)
 	freePath(p)
 	if win.markImg != 0 {
-		gp("GdipDrawImageRect", c.g, win.markImg, f(cx-10), f(markY-10), f(20), f(20))
+		gp("GdipDrawImageRect", c.g, win.markImg, f(cx-12), f(markY-12), f(24), f(24))
 	}
 	if u.thinking { // a light ring turns around the mark
 		a := math.Mod(t*360, 360)
 		p := path()
-		gp("GdipAddPathArc", p, f(cx-18), f(markY-18), f(36), f(36), f(a), f(300))
+		gp("GdipAddPathArc", p, f(cx-markR-3), f(markY-markR-3), f(2*markR+6), f(2*markR+6), f(a), f(300))
 		c.stroke(p, Color{0.47, 0.86, 1, 0.95}, 2)
 		freePath(p)
 	}
@@ -651,8 +674,14 @@ func (o *Overlay) Say(x, y float64, text string) {
 	setHud(func() { ui.say, ui.sayX, ui.sayY, ui.saidAt = text, x, y, time.Now() })
 }
 
-// Listening shows whether speech is on.
-func (o *Overlay) Listening(on bool) { setHud(func() { ui.listening, ui.heard = on, "" }) }
+// Status is the state shown under the mark when no task runs, such as
+// "Listening"; the mark breathes while the mic is live.
+func (o *Overlay) Status(text string, live bool) {
+	setHud(func() { ui.status, ui.listening, ui.heard = text, live, "" })
+}
+
+// Working shows "Working" instead of the status.
+func (o *Overlay) Working(on bool) { setHud(func() { ui.working = on }) }
 
 // Heard shows the utterance being heard, live.
 func (o *Overlay) Heard(text string, final bool) {
@@ -663,6 +692,12 @@ func (o *Overlay) Heard(text string, final bool) {
 func (o *Overlay) Stats(usd, ms float64) {
 	setHud(func() { ui.stats = fmt.Sprintf("$%.2f   %.0f ms", usd, ms) })
 }
+
+// Trouble shows what is wrong, under the mark, until "" hides it.
+func (o *Overlay) Trouble(text string) { setHud(func() { ui.trouble = text }) }
+
+// Hint shows how to start, under the mark; "" hides it.
+func (o *Overlay) Hint(text string) { setHud(func() { ui.hint = text }) }
 
 // Thinking shows or hides the ring drawn while a reply streams.
 func (o *Overlay) Thinking(on bool) { setHud(func() { ui.thinking = on }) }
