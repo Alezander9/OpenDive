@@ -39,7 +39,7 @@ func newGate() (*gate, error) {
 		return nil, err
 	}
 	model := filepath.Join(home, ".opendive", "models", "silero_vad.onnx")
-	if err := download(vadURL, model); err != nil {
+	if err := download(vadURL, model, func(int) {}); err != nil {
 		return nil, err
 	}
 	vad := newVAD(&vadConfig{
@@ -48,7 +48,7 @@ func newGate() (*gate, error) {
 		NumThreads: 1,
 	}, 30)
 	if vad == nil {
-		return nil, fmt.Errorf("speech: cannot load %s", model)
+		return nil, fmt.Errorf("cannot load %s", model)
 	}
 	return &gate{vad: vad}, nil
 }
@@ -79,8 +79,8 @@ func (g *gate) hear(s []int16) (feed []int16, end bool) {
 	return feed, end
 }
 
-// download fetches url to path unless it is there.
-func download(url, path string) error {
+// download fetches url to path unless it is there. It tells note each new percent.
+func download(url, path string, note func(percent int)) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	}
@@ -89,23 +89,41 @@ func download(url, path string) error {
 	}
 	resp, err := http.Get(url)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot download the speech model: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("speech: %s: %s", url, resp.Status)
+		return fmt.Errorf("cannot download the speech model: %s", resp.Status)
 	}
 	tmp := path + ".part"
 	f, err := os.Create(tmp)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	if _, err := io.Copy(f, &progress{r: resp.Body, all: resp.ContentLength, note: note}); err != nil {
 		f.Close()
-		return err
+		return fmt.Errorf("the download of the speech model stopped: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// progress tells note how much of r is read, in percent of all.
+type progress struct {
+	r        io.Reader
+	got, all int64
+	last     int
+	note     func(int)
+}
+
+func (p *progress) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.got += int64(n)
+	if pc := int(p.got * 100 / max(p.all, 1)); p.all > 0 && pc != p.last {
+		p.last = pc
+		p.note(pc)
+	}
+	return n, err
 }

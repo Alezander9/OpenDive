@@ -60,6 +60,7 @@ final class Recognizer: @unchecked Sendable {
     var now: Utterance?
 
     func start() async throws {
+        guard await AVCaptureDevice.requestAccess(for: .audio) else { throw Fail("no microphone access, turn OpenDive on in System Settings > Privacy & Security > Microphone") }
         guard let l = await DictationTranscriber.supportedLocale(equivalentTo: .current) else { throw Fail("no dictation for \(Locale.current.identifier)") }
         let module = DictationTranscriber(locale: l, contentHints: [], transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
         if let req = try await AssetInventory.assetInstallationRequest(supporting: [module]) { try await req.downloadAndInstall() }

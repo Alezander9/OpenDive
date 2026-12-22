@@ -22,8 +22,10 @@ import (
 const (
 	asrName = "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
 	asrURL  = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + asrName + ".tar.bz2"
-	bufs    = 16  // mic buffers queued in the driver
-	bufLen  = 800 // samples in one (50 ms)
+	bufs    = 16   // mic buffers queued in the driver
+	bufLen  = 800  // samples in one (50 ms)
+	tail    = 800  // ms of silence after an utterance
+	backlog = 1200 // buffers that wait for the recognizer at most (60 s)
 )
 
 var (
@@ -67,13 +69,14 @@ var (
 )
 
 // Listen starts Nemotron on the default mic and calls f for each update until
-// stop: the utterance so far, then final at the end of speech. words are not
-// used yet (sherpa hotwords need beam search and a BPE vocabulary).
-func Listen(words []string, f func(Words)) (stop func(), err error) {
+// stop: the utterance so far, then final at the end of speech. note gets what it
+// is busy with before that: the first time, the download of the model. words are
+// not used yet (sherpa hotwords need beam search and a BPE vocabulary).
+func Listen(words []string, note func(string), f func(Words)) (stop func(), err error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if quit != nil {
-		return nil, errors.New("speech: already listening")
+		return nil, errors.New("already listening")
 	}
 	if g == nil {
 		if g, err = newGate(); err != nil {
@@ -81,7 +84,7 @@ func Listen(words []string, f func(Words)) (stop func(), err error) {
 		}
 	}
 	if rec == nil {
-		if rec, err = newRecognizer(); err != nil {
+		if rec, err = newRecognizer(note); err != nil {
 			return nil, err
 		}
 	}
@@ -96,7 +99,7 @@ func Listen(words []string, f func(Words)) (stop func(), err error) {
 	var h uintptr
 	if r, _, _ := pWaveInOpen.Call(uintptr(unsafe.Pointer(&h)), 0xFFFFFFFF, uintptr(unsafe.Pointer(&format)), ev, 0, 0x50000); r != 0 { // WAVE_MAPPER, CALLBACK_EVENT
 		syscall.CloseHandle(syscall.Handle(ev))
-		return nil, fmt.Errorf("speech: no microphone (waveInOpen %d)", r)
+		return nil, fmt.Errorf("no microphone (waveInOpen %d)", r)
 	}
 	// Headers and samples live outside the Go heap: the driver keeps them.
 	size := unsafe.Sizeof(waveHdr{})
@@ -110,7 +113,9 @@ func Listen(words []string, f func(Words)) (stop func(), err error) {
 	}
 	pWaveInStart.Call(h)
 	quit, done = make(chan struct{}), make(chan struct{})
-	go hear(h, ev, hdrs, f, quit, done)
+	pcm := make(chan []int16, backlog)
+	go take(h, ev, hdrs, pcm, quit)
+	go hear(pcm, f, quit, done)
 	q, d := quit, done
 	return func() {
 		close(q)
@@ -128,13 +133,11 @@ func Listen(words []string, f func(Words)) (stop func(), err error) {
 	}, nil
 }
 
-// hear takes the mic buffers in order as the driver fills them, gates them,
-// and runs the recognizer on speech.
-func hear(h, ev uintptr, hdrs []waveHdr, f func(Words), quit, done chan struct{}) {
-	defer close(done)
-	s := sherpa.NewOnlineStream(rec)
-	defer func() { sherpa.DeleteOnlineStream(s) }()
-	last, i := "", 0
+// take moves the mic buffers in order from the driver to pcm, apart from the
+// recognizer: the driver drops audio when it has no free buffer.
+func take(h, ev uintptr, hdrs []waveHdr, pcm chan<- []int16, quit <-chan struct{}) {
+	defer close(pcm)
+	i := 0
 	for {
 		select {
 		case <-quit:
@@ -143,37 +146,69 @@ func hear(h, ev uintptr, hdrs []waveHdr, f func(Words), quit, done chan struct{}
 		}
 		pWaitForSingle.Call(ev, 100)
 		for hdrs[i].flags&1 != 0 { // WHDR_DONE
-			pcm := append([]int16(nil), unsafe.Slice(hdrs[i].data, hdrs[i].got/2)...)
+			b := append([]int16(nil), unsafe.Slice(hdrs[i].data, hdrs[i].got/2)...)
 			hdrs[i].flags &^= 1
 			pWaveInAdd.Call(h, uintptr(unsafe.Pointer(&hdrs[i])), unsafe.Sizeof(waveHdr{}))
 			i = (i + 1) % len(hdrs)
-			feed, end := g.hear(pcm)
-			if len(feed) > 0 {
-				s.AcceptWaveform(rate, samples(feed))
-				for rec.IsReady(s) {
-					rec.Decode(s)
-				}
-				if t := strings.TrimSpace(rec.GetResult(s).Text); t != "" && t != last && g.speaking {
-					last = t
-					f(Words{At: time.Now(), Text: t})
-				}
-			}
-			if end {
-				at := time.Now().Add(-hang)
-				s.AcceptWaveform(rate, make([]float32, rate*6/10)) // tail padding: the last chunk
-				s.InputFinished()
-				for rec.IsReady(s) {
-					rec.Decode(s)
-				}
-				if t := strings.TrimSpace(rec.GetResult(s).Text); t != "" {
-					f(Words{At: at, Text: t, Final: true})
-				}
-				sherpa.DeleteOnlineStream(s)
-				s, last = sherpa.NewOnlineStream(rec), ""
+			select {
+			case pcm <- b:
+			default:
+				fmt.Fprintln(os.Stderr, "opendive: speech recognition is a minute behind: lost 50 ms of audio")
 			}
 		}
 	}
 }
+
+// hear gates the mic audio and runs the recognizer on speech. A stream goes on
+// across pauses, because a new one misses the first words it gets; after 5 s
+// without speech a new one costs nothing, and one for ever gets worse.
+func hear(pcm <-chan []int16, f func(Words), quit, done chan struct{}) {
+	defer close(done)
+	s := sherpa.NewOnlineStream(rec)
+	defer func() { sherpa.DeleteOnlineStream(s) }()
+	given, last := 0, "" // given is the length of the text in finals
+	quiet := 0           // samples since the last speech
+	decode := func() string {
+		for rec.IsReady(s) {
+			rec.Decode(s)
+		}
+		return rec.GetResult(s).Text
+	}
+	for b := range pcm {
+		select {
+		case <-quit:
+			continue // until take has closed pcm
+		default:
+		}
+		feed, end := g.hear(b)
+		if len(feed) == 0 {
+			if quiet += len(b); quiet >= 5*rate && given > 0 {
+				sherpa.DeleteOnlineStream(s)
+				s, given = sherpa.NewOnlineStream(rec), 0
+			}
+			continue
+		}
+		quiet = 0
+		s.AcceptWaveform(rate, samples(feed))
+		if t := phrase(decode()[given:]); t != "" && t != last && g.speaking {
+			last = t
+			f(Words{At: time.Now(), Text: t})
+		}
+		if end {
+			at := time.Now().Add(-hang - time.Duration(len(pcm))*bufLen*time.Second/rate)
+			s.AcceptWaveform(rate, make([]float32, rate*tail/1000)) // silence pushes the last chunk through
+			all := decode()
+			if t := phrase(all[given:]); t != "" {
+				f(Words{At: at, Text: t, Final: true})
+			}
+			given, last = len(all), ""
+		}
+	}
+}
+
+// phrase is the text of an utterance without the punctuation that ends the one
+// before it.
+func phrase(s string) string { return strings.TrimSpace(strings.TrimLeft(s, " .,?!")) }
 
 func samples(s []int16) []float32 {
 	f := make([]float32, len(s))
@@ -183,15 +218,16 @@ func samples(s []int16) []float32 {
 	return f
 }
 
-func newRecognizer() (*sherpa.OnlineRecognizer, error) {
+func newRecognizer(note func(string)) (*sherpa.OnlineRecognizer, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
 	dir := filepath.Join(home, ".opendive", "models", asrName)
-	if err := untar(asrURL, dir); err != nil {
+	if err := untar(asrURL, dir, note); err != nil {
 		return nil, err
 	}
+	note("Loading the speech model. You can type.")
 	m := func(n string) string { return filepath.Join(dir, n) }
 	r := sherpa.NewOnlineRecognizer(&sherpa.OnlineRecognizerConfig{
 		FeatConfig: sherpa.FeatureConfig{SampleRate: rate, FeatureDim: 80},
@@ -202,22 +238,23 @@ func newRecognizer() (*sherpa.OnlineRecognizer, error) {
 		DecodingMethod: "greedy_search",
 	})
 	if r == nil {
-		return nil, fmt.Errorf("speech: cannot load %s", dir)
+		return nil, fmt.Errorf("cannot load %s", dir)
 	}
 	return r, nil
 }
 
 // untar downloads a .tar.bz2 model and unpacks its one folder to dir, unless
 // dir is there.
-func untar(url, dir string) error {
+func untar(url, dir string, note func(string)) error {
 	if _, err := os.Stat(dir); err == nil {
 		return nil
 	}
 	archive := dir + ".tar.bz2"
 	fmt.Fprintln(os.Stderr, "opendive: downloading the speech model (463 MB) to", archive)
-	if err := download(url, archive); err != nil {
+	if err := download(url, archive, func(pc int) { note(fmt.Sprintf("Downloading the speech model, %d%% of 463 MB. You can type.", pc)) }); err != nil {
 		return err
 	}
+	note("Unpacking the speech model. You can type.")
 	f, err := os.Open(archive)
 	if err != nil {
 		return err

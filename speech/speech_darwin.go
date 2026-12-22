@@ -30,8 +30,9 @@ var (
 )
 
 // Listen starts Apple's SpeechAnalyzer on the mic and calls f for each update
-// until stop: the utterance so far, then final at the end of speech.
-func Listen(words []string, f func(Words)) (stop func(), err error) {
+// until stop: the utterance so far, then final at the end of speech. note is
+// for Windows, which downloads its model.
+func Listen(words []string, note func(string), f func(Words)) (stop func(), err error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if g == nil {
@@ -46,7 +47,7 @@ func Listen(words []string, f func(Words)) (stop func(), err error) {
 	defer C.free(unsafe.Pointer(w))
 	if e := C.od_speech_start(w); e != nil {
 		defer C.free(unsafe.Pointer(e))
-		return nil, errors.New("speech: " + C.GoString(e))
+		return nil, errors.New(C.GoString(e))
 	}
 	started = true
 	return func() {

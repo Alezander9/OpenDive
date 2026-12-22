@@ -197,7 +197,7 @@ func listen(loop **tick.Loop, ov **overlay.Overlay, words []string) (set func(bo
 			}
 			fmt.Fprintln(os.Stderr, "opendive: listening on")
 			var err error
-			if stop, err = speech.Listen(words, func(w speech.Words) { (*loop).Words(w); (*ov).Heard(w.Text, w.Final) }); err != nil {
+			if stop, err = speech.Listen(words, func(string) {}, func(w speech.Words) { (*loop).Words(w); (*ov).Heard(w.Text, w.Final) }); err != nil {
 				fmt.Fprintln(os.Stderr, "opendive:", err)
 			}
 		}()
