@@ -5,7 +5,7 @@
 - Sends the model your screen and words as they change, so it never has to ask for a screenshot
 - Clicks, types and draws before the model has finished its answer
 - Runs on Mac and Windows
-- About 5,000 lines of Go, easy to read and change
+- About 6,500 lines of Go, easy to read and change
 
 <!-- DEMO VIDEO: replace this line with the video URL on a line of its own -->
 
