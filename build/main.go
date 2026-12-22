@@ -1,20 +1,22 @@
 //go:build darwin
 
-// Command build makes ~/Applications/OpenDive.app: go run ./build
+// Command build makes /Applications/OpenDive.app: go run ./build
 //
 // It builds the binary, bundles it with the speech libraries and an
 // Info.plist, and signs it. The signing identity is $OPENDIVE_SIGN_IDENTITY, or
-// "OpenDive Local": a self-signed certificate that build makes once in the
-// login keychain. A stable identity keeps the macOS permissions across
-// rebuilds; no Apple account is needed.
+// "OpenDive Local": a self-signed certificate that build makes once, in a
+// keychain of its own so that nothing asks for a password. A stable identity
+// keeps the macOS permissions across rebuilds; no Apple account is needed.
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -23,13 +25,21 @@ const (
 	local = "OpenDive Local"
 )
 
+//go:embed OpenDive.icns
+var icon []byte // the Mainplane mark on a white tile
+
 func main() {
-	home, _ := os.UserHomeDir()
-	app := filepath.Join(home, "Applications", "OpenDive.app")
+	if exec.Command("xcode-select", "-p").Run() != nil {
+		fail("Xcode is missing: install it from the App Store, open it once, then run this again")
+	}
+	const app = "/Applications/OpenDive.app"
 	tmp := app + ".new"
 	os.RemoveAll(tmp)
+	if err := os.Mkdir(tmp, 0o755); err != nil {
+		fail("cannot write to /Applications (" + err.Error() + "): build from an administrator account")
+	}
 	c := filepath.Join(tmp, "Contents")
-	for _, d := range []string{"MacOS", "Frameworks"} {
+	for _, d := range []string{"MacOS", "Frameworks", "Resources"} {
 		must(os.MkdirAll(filepath.Join(c, d), 0o755))
 	}
 	run("go", "generate", "./speech")
@@ -45,35 +55,54 @@ func main() {
 		must(os.WriteFile(filepath.Join(c, "Frameworks", filepath.Base(l)), b, 0o644))
 	}
 	must(os.WriteFile(filepath.Join(c, "Info.plist"), []byte(plist), 0o644))
+	must(os.WriteFile(filepath.Join(c, "Resources", "OpenDive.icns"), icon, 0o644))
 
-	ident := os.Getenv("OPENDIVE_SIGN_IDENTITY")
+	ident, done := os.Getenv("OPENDIVE_SIGN_IDENTITY"), func() {}
 	if ident == "" {
-		ident = local
-		ensureLocal()
+		ident, done = local, ensureLocal()
 	}
-	run("codesign", "--force", "--deep", "--sign", ident, tmp) // one run: one keychain prompt at most (none once the partition list is set)
+	b, err := exec.Command("codesign", "--force", "--deep", "--sign", ident, tmp).CombinedOutput()
+	done()
+	if err != nil {
+		fail("codesign: " + strings.TrimSpace(string(b)))
+	}
 	must(os.RemoveAll(app))
 	must(os.Rename(tmp, app))
 	fmt.Println("built", app, "signed by", ident, "\nstart it: open", app)
 }
 
 // ensureLocal makes the "OpenDive Local" code signing certificate and its key
-// in the login keychain, once.
-func ensureLocal() {
-	if exec.Command("security", "find-certificate", "-c", local).Run() == nil {
-		return
+// once, in ~/Library/Keychains/opendive.keychain-db, and lets codesign find it
+// until done. The keychain's password is no secret: the certificate is worth
+// nothing on another Mac.
+func ensureLocal() (done func()) {
+	const pass = "opendive"
+	home, _ := os.UserHomeDir()
+	kc := filepath.Join(home, "Library", "Keychains", "opendive.keychain-db")
+	if exec.Command("security", "find-certificate", "-c", local, kc).Run() != nil {
+		exec.Command("security", "delete-keychain", kc).Run() // one left half made
+		dir, err := os.MkdirTemp("", "opendive-cert")
+		must(err)
+		defer os.RemoveAll(dir)
+		p := func(f string) string { return filepath.Join(dir, f) }
+		out("/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", "/CN="+local,
+			"-addext", "keyUsage=critical,digitalSignature", "-addext", "extendedKeyUsage=critical,codeSigning", "-addext", "basicConstraints=critical,CA:false",
+			"-keyout", p("key.pem"), "-out", p("cert.pem"))
+		out("/usr/bin/openssl", "pkcs12", "-export", "-inkey", p("key.pem"), "-in", p("cert.pem"), "-name", local, "-passout", "pass:"+pass, "-out", p("id.p12"))
+		out("security", "create-keychain", "-p", pass, kc)
+		out("security", "import", p("id.p12"), "-k", kc, "-P", pass, "-T", "/usr/bin/codesign")
+		out("security", "set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", pass, kc) // codesign may use the key without asking
+		fmt.Println("made the code signing certificate", local, "in", kc)
 	}
-	dir, err := os.MkdirTemp("", "opendive-cert")
-	must(err)
-	defer os.RemoveAll(dir)
-	p := func(f string) string { return filepath.Join(dir, f) }
-	run("/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", "/CN="+local,
-		"-addext", "keyUsage=critical,digitalSignature", "-addext", "extendedKeyUsage=critical,codeSigning", "-addext", "basicConstraints=critical,CA:false",
-		"-keyout", p("key.pem"), "-out", p("cert.pem"))
-	run("/usr/bin/openssl", "pkcs12", "-export", "-inkey", p("key.pem"), "-in", p("cert.pem"), "-name", local, "-passout", "pass:opendive", "-out", p("id.p12"))
-	run("security", "import", p("id.p12"), "-P", "opendive", "-T", "/usr/bin/codesign")
-	fmt.Println("made the code signing certificate", local, "in the login keychain.\nType your login password once below, so that codesign may use its key without asking again.")
-	run("security", "set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-t", "private", "-l", local) // asks the password on the terminal
+	out("security", "unlock-keychain", "-p", pass, kc)
+	set := []string{"list-keychains", "-d", "user", "-s"} // the user's search list: codesign of macOS 26 looks nowhere else
+	for _, l := range strings.Split(out("security", "list-keychains", "-d", "user"), "\n") {
+		if l = strings.Trim(l, " \""); l != "" && l != kc {
+			set = append(set, l)
+		}
+	}
+	out("security", append(slices.Clone(set), kc)...)
+	return func() { out("security", set...) }
 }
 
 const plist = `<?xml version="1.0" encoding="UTF-8"?>
@@ -86,7 +115,7 @@ const plist = `<?xml version="1.0" encoding="UTF-8"?>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>0.1</string>
 	<key>LSMinimumSystemVersion</key><string>26.0</string>
-	<key>LSUIElement</key><true/>
+	<key>CFBundleIconFile</key><string>OpenDive</string>
 	<key>NSMicrophoneUsageDescription</key><string>OpenDive listens to what you say to it.</string>
 	<key>NSSpeechRecognitionUsageDescription</key><string>OpenDive turns what you say into text on this Mac.</string>
 	<key>NSAppleEventsUsageDescription</key><string>OpenDive runs scripts that you or its model write to control apps on this Mac.</string>
