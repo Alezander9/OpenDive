@@ -63,6 +63,10 @@ func (s Source) trouble(raw string) *Trouble {
 		t.Text, t.Stop = "You have reached the usage limit of your "+s.Name+".", true
 	case s.login && (code == "401" || has("not signed in", "sign-in is no longer valid", "not logged in", "/login", "authentication")):
 		t.Text, t.Fix, t.Stop = s.Name+" refused the login. Run "+s.fix()+" again.", s.fix(), true
+	case s.custom && code == "401":
+		t.Text, t.Raw, t.Stop = s.Name+" refused the key. Write its key as a line urlkey KEY in ~/.opendive/config and reopen OpenDive.", "", true
+	case s.custom && code == "404" && !message.MatchString(raw):
+		t.Text, t.Stop = s.Name+" has no chat API at this url. Most end in /v1.", true
 	case code == "401" || has("api key not valid", "api_key_invalid"):
 		t.Text, t.Raw, t.Fix, t.Stop = s.Name+" refused the API key. Run "+s.fix()+" again.", "", s.fix(), true // the vendor's words can hold a part of the key
 	case code == "429":
