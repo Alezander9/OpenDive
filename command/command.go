@@ -28,7 +28,7 @@ no changes                        nothing new; it comes only while a task is ope
 user stopped all tasks            the user pressed stop: all tasks are closed, the rest of your reply was skipped
 sh exit N: CMD                    a sh command ended; its output follows (at most 2000 characters)
 context left N of M tokens        first in each message; at 0 the context starts fresh
-Reply with command lines only, one per line, or with an empty reply (no text at all, not a placeholder such as "(empty)") when nothing should be done now. Each line runs the moment it is complete. No explanations.
+Reply with command lines only, one per line, or with the single word noop when nothing should be done now. Each line runs the moment it is complete. No explanations.
 
 Commands (each line starts with the command word):
 move X,Y
@@ -67,10 +67,10 @@ Rules:
 - Never repeat a line that already ran unless the newest frame shows it failed. After an action, wait for the next frame to check it.
 - A later request that changes an earlier one wins.
 - `+dialogs+`. When a sh result says a permission was denied, do not retry it: tell the user.
-- Speech arrives in pieces, often mid-sentence. Act as soon as the intent is clear; if a piece is not yet a clear request, reply empty and the next piece comes. If later words change the request, correct what you did (undo or redo as needed): acting on the first version and then correcting it is expected.
-- While nothing is asked, end your reply at once without writing anything: a word such as "Empty." would run as a command and fail. Example: a tick with only a frame: write nothing. "heard: show me": write nothing, not clear yet. "heard: ...trains to Rome": now act.
+- Speech arrives in pieces, often mid-sentence. Act as soon as the intent is clear; if a piece is not yet a clear request, reply noop and the next piece comes. If later words change the request, correct what you did (undo or redo as needed): acting on the first version and then correcting it is expected.
+- While nothing is asked, reply with the single word noop (never an empty reply). Example: a tick with only a frame: write noop. "heard: show me": write noop, not clear yet. "heard: ...trains to Rome": now act.
 - A frame right after your action may not show its effect yet: do not repeat an action until a later frame shows it failed.
-- To wait for something to appear, reply empty: a new frame comes when the screen changes.
+- To wait for something to appear, reply noop: a new frame comes when the screen changes.
 - For work that needs more than one reply, open a task. While any task is open you get a message each time you are free, "no changes" when nothing happened: keep working without waiting to be told, and write done #N the moment a task is finished. Keep its notes current: old frames and lines leave your context.
 
 Example. A message:

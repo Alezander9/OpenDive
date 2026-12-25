@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	neturl "net/url"
 	"os"
 	"path/filepath"
@@ -117,7 +118,7 @@ func (m *Model) Send(ctx context.Context, parts []Part, line func(string)) (Repl
 			}
 			buf.Reset()
 			buf.WriteString(rest)
-			if l = strings.TrimSpace(l); l != "" {
+			if l = strings.TrimSpace(l); l != "" && !strings.EqualFold(l, "noop") {
 				line(l)
 			}
 		}
@@ -141,7 +142,7 @@ func (m *Model) Send(ctx context.Context, parts []Part, line func(string)) (Repl
 		}
 		m.Failed(last)
 	})
-	if l := strings.TrimSpace(buf.String()); l != "" {
+	if l := strings.TrimSpace(buf.String()); l != "" && !strings.EqualFold(l, "noop") {
 		line(l)
 	}
 	// claude-code streams no text: its lines come with the whole reply.
@@ -150,7 +151,7 @@ func (m *Model) Send(ctx context.Context, parts []Part, line func(string)) (Repl
 		if !streamed && rec.Kind == statefile.Text {
 			r.First = time.Now()
 			for _, l := range strings.Split(string(rec.Body), "\n") {
-				if l = strings.TrimSpace(l); l != "" {
+				if l = strings.TrimSpace(l); l != "" && !strings.EqualFold(l, "noop") {
 					line(l)
 				}
 			}
@@ -305,6 +306,13 @@ func OpenURL(rawURL, id string, key func(provider string) string) (Source, error
 	s := Source{Preset: pr, Name: name, key: keyFn}
 	cfg := provider.Config{URL: rawURL, Key: keyFn()}
 	s.Provider = provider.Shapes["openai-chat"](cfg)
+	origHeaders := s.Provider.Headers
+	s.Provider.Headers = func(req *http.Request, k string) {
+		req.Close = true
+		if origHeaders != nil {
+			origHeaders(req, k)
+		}
+	}
 	return s, nil
 }
 
