@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mainplane-ai/mainplane/pkg/catalog"
+
 	"github.com/Alezander9/OpenDive/capture"
 	"github.com/Alezander9/OpenDive/command"
 	"github.com/Alezander9/OpenDive/input"
@@ -338,7 +340,11 @@ func (l *Loop) send(ctx context.Context, q []*Processed) {
 	if quiet { // the model has nothing more to do now
 		l.Env.Overlay.Working(false)
 	}
-	l.Env.Overlay.Stats(l.spent, l.latency)
+	stats := fmt.Sprintf("%.0f ms", l.latency)
+	if l.Model.Cost != (catalog.Cost{}) { // else the price is not known, or a plan pays
+		stats = fmt.Sprintf("$%.2f   %s", l.spent, stats)
+	}
+	l.Env.Overlay.Stats(stats)
 	go func() { // the record is complete when its lines have run
 		wg.Wait()
 		mu.Lock()

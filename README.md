@@ -70,7 +70,7 @@ It listens from the start: just say what you want. Or use the keys:
 
 **To quit**, right-click the Dock icon (Windows: the taskbar icon) or the plane at the top of the screen.
 
-It sends nothing to the model until you first type or speak. The price so far is shown on screen.
+It sends nothing to the model until you first type or speak. The price so far is shown on screen, if it is known.
 
 > [!NOTE]
 > It acts without asking and has full control of your computer, like Skydive. Your own click or key press interrupts it.
@@ -88,6 +88,8 @@ It sends nothing to the model until you first type or speak. The price so far is
 | DeepSeek `deepseek/deepseek-flash` | sometimes misclicks | `setkey deepseek` |
 
 To switch, run its command as you ran `setkey` in the install steps (`login` needs no key). Then add a line such as `model anthropic/claude-haiku-5-5` to `~/.opendive/config` and reopen OpenDive.
+
+Any OpenAI-compatible server works too, such as Ollama, vLLM or LM Studio, with a model that takes images. For Ollama, add the lines `url http://localhost:11434/v1` and `model mimo-v2.6:9b`. The 9B models we tried often misclick, so use a larger one if you can. If the server needs a key, add a line `urlkey KEY`: your other keys are never sent to it.
 
 ## Why Skydive is so fast
 
@@ -137,5 +139,7 @@ The model never asks here either. Skydive most likely feeds the frames in on Ope
 - [`tick/process.go`](tick/process.go): what the model sees
 - [`command/command.go`](command/command.go): the prompt and every command
 - [`tick/loop.go`](tick/loop.go): when the model is called
+
+Issues are welcome. We do not take pull requests: we write the code ourselves and credit you as co-author.
 
 MIT license. A side project from [Mainplane](https://github.com/mainplane-ai/mainplane), not affiliated with OpenAI.

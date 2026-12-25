@@ -56,11 +56,13 @@ func main() {
 		return
 	}
 	modelName := flag.String("model", "openai/gpt-6.1-terra", "a model of the Mainplane catalog, or google/gemini-4-hydrogen")
+	url := flag.String("url", "", "an OpenAI-compatible server, such as http://localhost:11434/v1; -model is then its name there")
+	urlKey := flag.String("urlkey", "", "the key for -url, if it needs one")
 	tier := flag.String("tier", "fast", "OpenAI service tier")
 	effort := flag.String("effort", "", "reasoning effort (default: the lowest the model has)")
 	width := flag.Int("width", 512, "frame width in pixels")
 	fps := flag.Int("fps", 30, "most frames a second")
-	keyFile := flag.String("key", "", "file with the provider's key (default: the one setkey saved)")
+	keyFile := flag.String("key", "", "file with the provider's key (default: the one setkey saved); never sent to -url")
 	period := flag.Duration("tick", 250*time.Millisecond, "the length of a tick")
 	ctxCap := flag.Int("cap", 32000, "rebuild the context past this many tokens")
 	listenOn := flag.Bool("listen", true, "start with the microphone on")
@@ -130,7 +132,7 @@ func main() {
 		})
 		ov.Status("Connecting", false)
 		failed := showTrouble(ov)
-		src := open(*modelName, key, logins, failed)
+		src := open(*modelName, *url, *urlKey, key, logins, failed)
 		params, cost := params(src.Preset, *effort, *tier)
 		sw, sh := input.Size()
 		lg, err := log.Open(*dir, map[string]any{"model": *modelName, "tier": *tier, "effort": *effort, "width": *width, "screen": []float64{sw, sh}})
@@ -197,9 +199,15 @@ func showTrouble(ov *overlay.Overlay) func(*model.Trouble) {
 
 // open opens the model. Without a key, a login or the network it says so and
 // waits for them.
-func open(name string, key func(string) string, logins string, failed func(*model.Trouble)) model.Source {
+func open(name, url, urlKey string, key func(string) string, logins string, failed func(*model.Trouble)) model.Source {
 	for {
-		src, err := model.Open(context.Background(), name, key, logins)
+		var src model.Source
+		var err error
+		if url != "" {
+			src, err = model.OpenURL(url, name, urlKey)
+		} else {
+			src, err = model.Open(context.Background(), name, key, logins)
+		}
 		var t *model.Trouble
 		errors.As(err, &t)
 		failed(t)
@@ -251,7 +259,7 @@ func listen(loop **tick.Loop, ov **overlay.Overlay, words []string) (set func(bo
 }
 
 // config reads ~/.opendive/config: lines "NAME VALUE" set the default of flag
-// NAME, and "key KEY" is the key of the model's provider; # starts a comment.
+// NAME, and "key KEY" is the key of the model's provider, never sent to -url; # starts a comment.
 func config(path string) (key string) {
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {

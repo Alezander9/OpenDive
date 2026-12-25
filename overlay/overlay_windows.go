@@ -709,9 +709,7 @@ func (o *Overlay) Heard(text string, final bool) {
 }
 
 // Stats shows the session's cost and the last request's latency over the mark.
-func (o *Overlay) Stats(usd, ms float64) {
-	setHud(func() { ui.stats = fmt.Sprintf("$%.2f   %.0f ms", usd, ms) })
-}
+func (o *Overlay) Stats(text string) { setHud(func() { ui.stats = text }) }
 
 // Trouble shows what is wrong, under the mark, until "" hides it.
 func (o *Overlay) Trouble(text string) { setHud(func() { ui.trouble = text }) }

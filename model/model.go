@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -207,6 +208,7 @@ type Source struct {
 	Name     string        // the vendor's, as people know it
 	login    bool          // a subscription, not a key
 	key      func() string // reads the key again
+	custom   bool          // a server of the user's, from OpenURL
 }
 
 //go:generate go run gen.go
@@ -276,6 +278,16 @@ func Open(ctx context.Context, id string, key func(provider string) string, logi
 	s.Provider = provider.Shapes[c.Shape](cfg)
 	s.Provider.Session = cmp.Or(c.Session, s.Provider.Session)
 	return s, nil
+}
+
+// OpenURL is model id on the OpenAI-compatible server at addr. key can be "".
+// Its error is a *Trouble.
+func OpenURL(addr, id, key string) (Source, error) {
+	u, err := url.Parse(addr)
+	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+		return Source{}, &Trouble{Text: "The url " + addr + " is not a server address such as http://localhost:11434/v1.", Stop: true}
+	}
+	return Source{Provider: provider.OpenAIChat(addr, key), Preset: catalog.Preset{Name: id, Model: id}, Name: u.Host, custom: true}, nil
 }
 
 // vendor is the name of provider id's company, for "NAME API key".
