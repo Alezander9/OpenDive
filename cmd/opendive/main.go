@@ -56,6 +56,7 @@ func main() {
 		return
 	}
 	modelName := flag.String("model", "openai/gpt-6.1-terra", "a model of the Mainplane catalog, or google/gemini-4-hydrogen")
+	baseURL := flag.String("url", "", "OpenAI-compatible base URL (allows any model id)")
 	tier := flag.String("tier", "fast", "OpenAI service tier")
 	effort := flag.String("effort", "", "reasoning effort (default: the lowest the model has)")
 	width := flag.Int("width", 512, "frame width in pixels")
@@ -130,7 +131,7 @@ func main() {
 		})
 		ov.Status("Connecting", false)
 		failed := showTrouble(ov)
-		src := open(*modelName, key, logins, failed)
+		src := open(*modelName, *baseURL, key, logins, failed)
 		params, cost := params(src.Preset, *effort, *tier)
 		sw, sh := input.Size()
 		lg, err := log.Open(*dir, map[string]any{"model": *modelName, "tier": *tier, "effort": *effort, "width": *width, "screen": []float64{sw, sh}})
@@ -197,9 +198,17 @@ func showTrouble(ov *overlay.Overlay) func(*model.Trouble) {
 
 // open opens the model. Without a key, a login or the network it says so and
 // waits for them.
-func open(name string, key func(string) string, logins string, failed func(*model.Trouble)) model.Source {
+func open(name, baseURL string, key func(string) string, logins string, failed func(*model.Trouble)) model.Source {
 	for {
-		src, err := model.Open(context.Background(), name, key, logins)
+		var (
+			src model.Source
+			err error
+		)
+		if baseURL != "" {
+			src, err = model.OpenURL(baseURL, name, key)
+		} else {
+			src, err = model.Open(context.Background(), name, key, logins)
+		}
 		var t *model.Trouble
 		errors.As(err, &t)
 		failed(t)

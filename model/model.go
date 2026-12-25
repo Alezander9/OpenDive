@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -275,6 +276,35 @@ func Open(ctx context.Context, id string, key func(provider string) string, logi
 	}
 	s.Provider = provider.Shapes[c.Shape](cfg)
 	s.Provider.Session = cmp.Or(c.Session, s.Provider.Session)
+	return s, nil
+}
+
+// OpenURL builds a source for an OpenAI-compatible endpoint at rawURL serving
+// model id. key may return "" for local servers that require no API key.
+// Its error is a *Trouble.
+func OpenURL(rawURL, id string, key func(provider string) string) (Source, error) {
+	u, err := neturl.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		raw := ""
+		if err != nil {
+			raw = err.Error()
+		}
+		return Source{}, &Trouble{Text: "Bad URL " + rawURL + ".", Raw: raw, Stop: true}
+	}
+	name := cmp.Or(u.Host, "custom endpoint")
+	pr := catalog.Preset{
+		Name: name, Provider: "custom", Model: id,
+		Params: map[string]json.RawMessage{},
+	}
+	keyFn := func() string {
+		if k := key("custom"); k != "" {
+			return k
+		}
+		return "opendive-" + statefile.NewID()
+	}
+	s := Source{Preset: pr, Name: name, key: keyFn}
+	cfg := provider.Config{URL: rawURL, Key: keyFn()}
+	s.Provider = provider.Shapes["openai-chat"](cfg)
 	return s, nil
 }
 
