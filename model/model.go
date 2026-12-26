@@ -295,6 +295,34 @@ func vendor(cat catalog.Catalog, id string) string {
 	return strings.TrimSuffix(cat.Providers[id].Name, " API")
 }
 
+// table is the models of the README's table, one for each provider.
+func table() map[string]catalog.Preset {
+	var c catalog.Catalog
+	json.Unmarshal(builtIn, &c)
+	maps.Copy(c.Presets, own)
+	return c.Presets
+}
+
+// Of is the table's model of provider id, "" when it has none.
+func Of(id string) string {
+	for name, p := range table() {
+		if p.Provider == id {
+			return name
+		}
+	}
+	return ""
+}
+
+// HasEffort is false when the table's model id has efforts, but not this one.
+func HasEffort(id, effort string) bool {
+	for _, s := range table()[id].Settings {
+		if s.Name == "effort" {
+			return effort == "" || slices.ContainsFunc(s.Values, func(v catalog.Value) bool { return v.Name == effort })
+		}
+	}
+	return true
+}
+
 // ForKey is the vendor's name and a cheap model of provider id, to try a key with.
 func ForKey(ctx context.Context, id string) (name, model string, err error) {
 	cat := fetch(ctx)
