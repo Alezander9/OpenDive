@@ -18,6 +18,8 @@ import "C"
 
 import (
 	"runtime"
+	"strings"
+	"unsafe"
 
 	"github.com/Alezander9/OpenDive/overlay"
 )
@@ -34,6 +36,8 @@ type Menu struct {
 	Clear  func()
 	Fresh  func()
 	Quit   func()
+	Mics   func() (names []string, now string) // the microphones; now is "" for the system's
+	Mic    func(name string)
 }
 
 var menu Menu
@@ -65,6 +69,9 @@ func PopMenu() { C.od_tray_menu() }
 //export odStop
 func odStop() { go menu.Stop() }
 
+//export odPill
+func odPill(win, stop unsafe.Pointer) { overlay.Pill(win, stop) }
+
 //export odTyped
 func odTyped(c *C.char) { menu.Type(C.GoString(c)) }
 
@@ -76,6 +83,17 @@ func odClear() { menu.Clear() }
 
 //export odFresh
 func odFresh() { go menu.Fresh() }
+
+// odMics is the mic in use, then the names of all, a line each.
+//
+//export odMics
+func odMics() *C.char {
+	names, now := menu.Mics()
+	return C.CString(now + "\n" + strings.Join(names, "\n"))
+}
+
+//export odMic
+func odMic(name *C.char) { menu.Mic(C.GoString(name)) }
 
 //export odQuit
 func odQuit() { menu.Quit() }

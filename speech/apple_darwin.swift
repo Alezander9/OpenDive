@@ -52,7 +52,9 @@ final class Utterance: @unchecked Sendable {
 }
 
 final class Recognizer: @unchecked Sendable {
-    let engine = AVAudioEngine()
+    var engine = AVAudioEngine()
+    var mic = "" // its name, "" is the system's
+    var watch: [NSObjectProtocol] = []
     var locale: Locale!
     var format: AVAudioFormat!
     var words: [String] = [] // contextual strings: names and words to expect
@@ -69,6 +71,8 @@ final class Recognizer: @unchecked Sendable {
         locale = l
         format = f
 
+        engine = AVAudioEngine() // a new one follows the system's choice of microphone
+        if let d = mics().first(where: { $0.name == mic }) { try use(d.uniqueID) }
         let mic = engine.inputNode.outputFormat(forBus: 0)
         guard let conv = AVAudioConverter(from: mic, to: f) else { throw Fail("no converter from \(mic)") }
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: mic) { buf, _ in
@@ -83,9 +87,25 @@ final class Recognizer: @unchecked Sendable {
             odAudio(out.int16ChannelData![0], Int32(out.frameLength))
         }
         try engine.start()
+        // The engine stops when the system's microphone changes; the one the user chose can come and go.
+        watch = [.AVAudioEngineConfigurationChange, AVCaptureDevice.wasDisconnectedNotification, AVCaptureDevice.wasConnectedNotification].map {
+            NotificationCenter.default.addObserver(forName: $0, object: nil, queue: nil) { [engine, name = self.mic] n in
+                if let d = n.object as? AVCaptureDevice { if d.name == name { odChanged() } } else if !engine.isRunning { odChanged() }
+            }
+        }
+    }
+
+    // use makes the engine record from the audio device uid.
+    func use(_ uid: String) throws {
+        var at = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var name = uid as CFString, id = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var e = withUnsafePointer(to: &name) { AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &at, UInt32(MemoryLayout<CFString>.size), $0, &size, &id) }
+        if e == noErr { e = AudioUnitSetProperty(engine.inputNode.audioUnit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, size) }
+        if e != noErr { throw Fail("cannot use the microphone \(mic) (\(e))") }
     }
 
     func stop() {
+        watch.forEach(NotificationCenter.default.removeObserver)
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         lock.withLock {
@@ -109,6 +129,14 @@ final class Recognizer: @unchecked Sendable {
     }
 }
 
+extension AVCaptureDevice {
+    var name: String { localizedName.trimmingCharacters(in: .whitespaces) } // as the config gives it back
+}
+
+func mics() -> [AVCaptureDevice] {
+    AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone], mediaType: .audio, position: .unspecified).devices.filter { !$0.localizedName.hasPrefix("CADefaultDeviceAggregate") } // the engine's own
+}
+
 func warn(_ e: Error) { FileHandle.standardError.write("opendive: speech: \(e)\n".data(using: .utf8)!) }
 
 struct Fail: Error, CustomStringConvertible {
@@ -127,8 +155,12 @@ func wait<T>(_ f: @escaping @Sendable () async -> T) -> T {
     return v!
 }
 
+@_cdecl("od_speech_mics")
+public func odSpeechMics() -> UnsafeMutablePointer<CChar> { strdup(mics().map(\.name).joined(separator: "\n")) }
+
 @_cdecl("od_speech_start")
-public func odSpeechStart(_ w: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+public func odSpeechStart(_ m: UnsafePointer<CChar>, _ w: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    rec.mic = String(cString: m)
     rec.words = String(cString: w).split(separator: "\n").map(String.init)
     return wait { () -> String? in
         do { try await rec.start(); return nil } catch { return "\(error)" }

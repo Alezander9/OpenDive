@@ -1,11 +1,12 @@
 // Package tray is the taskbar button, the notification-area icon, its menu,
-// the global hotkeys, and the field over the Mainplane mark where the user
+// the global hotkeys, and the pill beside the Mainplane mark where the user
 // types an instruction. It owns the app's main thread.
 package tray
 
 import (
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -28,6 +29,8 @@ type Menu struct {
 	Clear  func()
 	Fresh  func()
 	Quit   func()
+	Mics   func() (names []string, now string) // the microphones; now is "" for the system's
+	Mic    func(name string)
 }
 
 var menu Menu
@@ -81,12 +84,15 @@ const (
 	msgListen                 // toggle listening
 	msgTyping                 // open the field
 	msgMenu                   // pop the menu at the pointer
+	msgPill                   // show the pill
 )
 
 const (
-	fieldW, fieldH = 340.0, 36.0 // points
-	markY          = 58.0        // the mark's center (overlay)
+	fieldW, fieldH = overlay.PillW, 36.0 // points
+	markY          = 58.0                // the mark's center (overlay)
 )
+
+const micID = 100 // the menu's item for the first microphone
 
 var t struct {
 	hwnd, field uintptr
@@ -94,6 +100,8 @@ var t struct {
 	listening   bool
 	user        uintptr // the window the user works in: the last active one but ours and the taskbar's
 	text        []rune
+	high        rune    // the first half of an emoji
+	key         bool    // the field has the keyboard
 	s, W        float64 // pixels per point, screen width in points
 	g, dc, img  uintptr
 	pw, ph      int
@@ -335,6 +343,9 @@ func wndProc(h, m, wp, lp uintptr) uintptr {
 	case h == t.hwnd && m == msgMenu:
 		popMenu()
 		return 0
+	case h == t.hwnd && m == msgPill:
+		showPill()
+		return 0
 	case h == t.button && (m == 0x13 || m == 0x112 && wp&0xFFF0 == 0xF120): // WM_QUERYOPEN, SC_RESTORE: it stays minimized
 		return 0
 	case h == t.button && m == 0x06 && wp&0xFFFF != 0: // WM_ACTIVATE, posted: the button takes the keyboard after this
@@ -387,6 +398,27 @@ func popMenu() {
 	}
 	pAppendMenu.Call(m, off, 1, wstr("Type an instruction  (ctrl+space)"))
 	pAppendMenu.Call(m, off|check, 2, wstr("Listening  (ctrl+alt+space)"))
+	mics, _, _ := pCreatePopupMenu.Call()
+	names, now := menu.Mics()
+	gone := now != "" && !slices.Contains(names, now)
+	if gone {
+		names = append(names, now)
+	}
+	names = append([]string{""}, names...)
+	for i, n := range names {
+		title, check := strings.ReplaceAll(n, "&", "&&"), uintptr(0)
+		if n == "" {
+			title = "System default"
+		}
+		if n == now {
+			check = 0x8
+			if gone {
+				title += "  (not connected)"
+			}
+		}
+		pAppendMenu.Call(mics, check, uintptr(micID+i), wstr(title))
+	}
+	pAppendMenu.Call(m, off|0x10, mics, wstr("Microphone")) // MF_POPUP
 	pAppendMenu.Call(m, off, 3, wstr("Clear drawings"))
 	pAppendMenu.Call(m, off, 4, wstr("Stop all tasks  (esc esc)"))
 	pAppendMenu.Call(m, off, 6, wstr("Start fresh  (forget all so far)"))
@@ -413,6 +445,10 @@ func popMenu() {
 		menu.Quit()
 	case 6:
 		go menu.Fresh()
+	default:
+		if id >= micID {
+			menu.Mic(names[id-micID])
+		}
 	}
 }
 
@@ -425,26 +461,34 @@ func OpenTyping() { pPostMessage.Call(t.hwnd, msgTyping, 0, 0) }
 // Grants is true: Windows needs no permission grants for capture and input.
 func Grants() bool { return true }
 
-// Ready turns on the typing field, listening and the menu; before it only Quit works.
-func Ready() { ready.Store(true) }
+// Ready shows the pill and turns on listening and the menu; before it only Quit works.
+func Ready() {
+	ready.Store(true)
+	pPostMessage.Call(t.hwnd, msgPill, 0, 0)
+}
 
 // PopMenu shows the tray's menu at the pointer.
 func PopMenu() { pPostMessage.Call(t.hwnd, msgMenu, 0, 0) }
 
-// openTyping shows a white "Talk or type" field over the mark at the top
-// center; Return sends it, Esc or a click elsewhere closes it, and the focus
-// goes back to the window the user was in.
+// openTyping gives the pill the keyboard. Return sends the text; after it, Esc
+// or a click elsewhere the user's window has the keyboard again and the pill stays.
 func openTyping() {
 	if !ready.Load() {
 		return
 	}
+	showPill()
+	input.Foreground(t.field)
+}
+
+// showPill shows the text field at the top center, the mark at its left end.
+func showPill() {
 	if t.field == 0 {
 		t.s = input.Scale()
 		t.W, _ = input.Size()
 		t.pw, t.ph = int(math.Ceil(fieldW*t.s)), int(math.Ceil(fieldH*t.s))
 		inst, _, _ := pGetModuleHandle.Call(0)
-		t.field, _, _ = pCreateWindow.Call(0x80000|0x8|0x80, wstr("OpenDiveTray"), wstr("OpenDive"), 0x80000000, 0, 0, uintptr(t.pw), uintptr(t.ph), 0, 0, inst, 0) // LAYERED, TOPMOST, TOOLWINDOW; WS_POPUP
-		pSetDisplayAffinity.Call(t.field, 0x11)                                                                                                                     // WDA_EXCLUDEFROMCAPTURE
+		t.field, _, _ = pCreateWindow.Call(0x80000|0x8|0x80|0x8000000, wstr("OpenDiveTray"), wstr("OpenDive"), 0x80000000, 0, 0, uintptr(t.pw), uintptr(t.ph), 0, 0, inst, 0) // LAYERED, TOPMOST, TOOLWINDOW, NOACTIVATE; WS_POPUP
+		pSetDisplayAffinity.Call(t.field, 0x11)                                                                                                                               // WDA_EXCLUDEFROMCAPTURE
 		var bits uintptr
 		bi := struct {
 			size        uint32
@@ -464,19 +508,21 @@ func openTyping() {
 		gp("GdipScaleWorldTransform", t.g, f(t.s), f(t.s), 0)
 	}
 	drawField()
-	pShowWindow.Call(t.field, 5)
-	pSetWindowPos.Call(t.field, ^uintptr(0), 0, 0, 0, 0, 0x1|0x2) // topmost, over the mark
-	input.Foreground(t.field)
+	pShowWindow.Call(t.field, 8) // SHOWNA
+	overlay.Pill(t.field)
 }
 
-func closeTyping() {
+func hidePill() {
+	key := t.key
 	pShowWindow.Call(t.field, 0)
-	t.text = nil
-	input.Foreground(t.user)
+	overlay.Pill(0)
+	if key {
+		input.Foreground(t.user)
+	}
 }
 
 // drawField draws the pill: the text (its end, when long) or the placeholder,
-// a caret, the mic (muted or live) and the stop button.
+// a caret, the mic (muted or live) and a round button: stop, or x to hide it.
 func drawField() {
 	if t.field == 0 {
 		return
@@ -489,39 +535,51 @@ func drawField() {
 	gp("GdipAddPathArc", p, f(0.5), f(0.5), f(d-1), f(d-1), f(90), f(180))
 	gp("GdipAddPathArc", p, f(fieldW-d+0.5), f(0.5), f(d-1), f(d-1), f(270), f(180))
 	gp("GdipClosePathFigure", p)
-	gp("GdipCreateSolidFill", 0xFFFFFFFF, uintptr(unsafe.Pointer(&br)))
+	fill, edge, width, hint := uintptr(0xF5EBEBEB), uintptr(0x40000000), 1.0, "Control computer"
+	if t.key {
+		fill, edge, width, hint = 0xFFFFFFFF, 0xFF0A84FF, 1.5, "Talk or type"
+	}
+	var pen uintptr
+	gp("GdipCreateSolidFill", fill, uintptr(unsafe.Pointer(&br)))
 	gp("GdipFillPath", g, br, p)
 	gp("GdipDeleteBrush", br)
+	gp("GdipCreatePen1", edge, f(width), 0, uintptr(unsafe.Pointer(&pen)))
+	gp("GdipDrawPath", g, pen, p)
+	gp("GdipDeletePen", pen)
 	gp("GdipDeletePath", p)
-	tw := fieldW - 84
-	s := string(t.text)
-	if s == "" {
-		text(g, "Talk or type", "Segoe UI", 13, 0xFF8E8E93, 16, 9, tw, 20)
-		fillRect(g, 0xFF1C1C1E, 16, 10, 1, 17)
+	tx, tw, caret := 42.0, fieldW-110, 42.0 // the mark is at the left
+	if len(t.text) == 0 {
+		text(g, hint, "Segoe UI", 13, 0xFF8E8E93, tx, 9, tw, 20)
 	} else {
-		r := t.text
+		r := t.text[max(0, len(t.text)-150):] // more never fit
 		for len(r) > 0 && measure(g, string(r)) > tw-4 {
 			r = r[1:]
 		}
-		w := text(g, string(r), "Segoe UI", 13, 0xFF1C1C1E, 16, 9, tw, 20)
-		fillRect(g, 0xFF1C1C1E, 16+w, 10, 1, 17)
+		caret += text(g, string(r), "Segoe UI", 13, 0xFF1C1C1E, tx, 9, tw, 20)
+	}
+	if t.key {
+		fillRect(g, 0xFF1C1C1E, caret, 10, 1, 17)
 	}
 	mic := uintptr(0xFF595959)
 	mx, my := fieldW-50, fieldH/2 // a mic: capsule, cup, stem; a slash when muted
 	fillEllipse(g, mic, mx-3.5, my-8, 7, 7)
 	fillRect(g, mic, mx-3.5, my-4.5, 7, 5)
 	fillEllipse(g, mic, mx-3.5, my-2, 7, 4.5)
-	var pen uintptr
 	gp("GdipCreatePen1", mic, f(1.5), 0, uintptr(unsafe.Pointer(&pen)))
 	gp("GdipDrawArc", g, pen, f(mx-6), f(my-6), f(12), f(11), f(0), f(180))
 	gp("GdipDrawLine", g, pen, f(mx), f(my+5), f(mx), f(my+8))
 	if !t.listening {
 		gp("GdipDrawLine", g, pen, f(mx-7), f(my-8), f(mx+7), f(my+8))
 	}
+	sx := fieldW - 32
+	if overlay.Busy() { // stop: a dark disc with a white square
+		fillEllipse(g, 0xFF121212, sx, 6, 24, 24)
+		fillRect(g, 0xFFFFFFFF, sx+8, 14, 8, 8)
+	} else {
+		gp("GdipDrawLine", g, pen, f(sx+8), f(14), f(sx+16), f(22))
+		gp("GdipDrawLine", g, pen, f(sx+8), f(22), f(sx+16), f(14))
+	}
 	gp("GdipDeletePen", pen)
-	sx := fieldW - 32 // stop: a dark disc with a white square
-	fillEllipse(g, 0xFF121212, sx, 6, 24, 24)
-	fillRect(g, 0xFFFFFFFF, sx+8, 14, 8, 8)
 	gp("GdipFlush", g, 1)
 	pt := [2]int32{int32(math.Round((t.W/2 - fieldW/2) * t.s)), int32(math.Round((markY - fieldH/2) * t.s))}
 	sz := [2]int32{int32(t.pw), int32(t.ph)}
@@ -544,26 +602,31 @@ func fieldProc(m, wp, lp uintptr) (uintptr, bool) {
 	ctrl := func() bool { r, _, _ := pGetAsyncKeyState.Call(0x11); return r&0x8000 != 0 }
 	switch m {
 	case 0x0006: // WM_ACTIVATE
-		if wp&0xFFFF == 0 { // a click elsewhere
-			pShowWindow.Call(t.field, 0)
-			t.text = nil
-			return 0, true
+		if t.key = wp&0xFFFF != 0; t.key {
+			overlay.Pill(t.field) // Windows put it over the mark
 		}
+		drawField()
 		return 0, false // DefWindowProc gives it the keyboard
+	case 0x0021: // WM_MOUSEACTIVATE: the buttons leave the keyboard where it is
+		return 3, true // MA_NOACTIVATE
+	case overlay.MsgBusy:
+		drawField()
+		return 0, true
 	case 0x0100: // WM_KEYDOWN
 		switch {
 		case wp == 0x0D: // return
 			s := strings.TrimSpace(string(t.text))
-			closeTyping()
+			t.text = nil
+			input.Foreground(t.user)
 			if s != "" {
 				go menu.Type(s)
 			}
 		case wp == 0x1B:
-			closeTyping()
+			input.Foreground(t.user)
 		case wp == 'D' && ctrl(): // ctrl+d: voice on or off, as cmd+d in Skydive
 			toggleListen()
 		case wp == 'V' && ctrl():
-			t.text = append(t.text, []rune(strings.ReplaceAll(clipboard(), "\r\n", " "))...)
+			t.text = append(t.text, []rune(strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(clipboard()))...)
 			drawField()
 		case wp == 0x08 && ctrl(): // delete a word
 			s := strings.TrimRight(string(t.text), " ")
@@ -577,18 +640,30 @@ func fieldProc(m, wp, lp uintptr) (uintptr, bool) {
 		}
 		return 0, true
 	case 0x0102: // WM_CHAR
-		if wp >= 0x20 && wp != 0x7F && !ctrl() {
-			t.text = append(t.text, rune(wp))
+		r := rune(wp)
+		if r >= 0xD800 && r < 0xDC00 {
+			t.high = r
+			return 0, true
+		}
+		if utf16.IsSurrogate(r) {
+			r = utf16.DecodeRune(t.high, r)
+		}
+		if r >= 0x20 && r != 0x7F && !ctrl() {
+			t.text = append(t.text, r)
 			drawField()
 		}
 		return 0, true
 	case 0x0201: // left button down
 		x := float64(int16(lp&0xFFFF)) / t.s
 		switch {
-		case x >= fieldW-36:
+		case x >= fieldW-36 && overlay.Busy():
 			go menu.Stop()
+		case x >= fieldW-36:
+			hidePill()
 		case x >= fieldW-62:
 			toggleListen()
+		default:
+			input.Foreground(t.field)
 		}
 		return 0, true
 	}

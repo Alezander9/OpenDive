@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -59,6 +60,7 @@ func main() {
 	period := flag.Duration("tick", 250*time.Millisecond, "the length of a tick")
 	ctxCap := flag.Int("cap", 32000, "rebuild the context past this many tokens")
 	listenOn := flag.Bool("listen", true, "start with the microphone on")
+	mic := flag.String("mic", "", "the microphone's name, as in the menu (default: the system's)")
 	words := flag.String("words", "", "comma-separated names and words that speech should expect")
 	configPath := filepath.Join(home, ".opendive", "config")
 	configKey := config(configPath)
@@ -106,7 +108,7 @@ func main() {
 	}
 	var loop *tick.Loop
 	var ov *overlay.Overlay
-	lis, mute := listen(&loop, &ov, strings.Split(*words, ","))
+	lis, use, mute := listen(&loop, &ov, mic, strings.Split(*words, ","))
 	quit := func() { // the mic before the exit: an exit while the audio thread is in the VAD aborts (Ort::Exception)
 		command.QuitShells()
 		mute()
@@ -129,6 +131,11 @@ func main() {
 		Clear:  func() { ov.Clear("") },
 		Fresh:  func() { loop.StartFresh() },
 		Quit:   quit,
+		Mics:   func() ([]string, string) { return speech.Mics(), *mic },
+		Mic: func(name string) {
+			saveMic(configPath, name)
+			use(name)
+		},
 	}, func() {
 		if !tray.Grants() {
 			quit()
@@ -230,11 +237,17 @@ func open(name, url, urlKey string, key func(string) string, logins string, fail
 }
 
 // listen turns speech on and off from the tray, off the main thread: the
-// first start can take a while.
-func listen(loop **tick.Loop, ov **overlay.Overlay, words []string) (set func(bool), mute func()) {
+// first start can take a while. use changes the microphone.
+func listen(loop **tick.Loop, ov **overlay.Overlay, mic *string, words []string) (set func(bool), use func(string), mute func()) {
 	var mu sync.Mutex
 	var stop func()
+	var turn func()
+	var want sync.Mutex // for on and *mic: mu is held while the microphone starts
+	var on bool
 	mute = func() { // at once, for quit
+		want.Lock()
+		on = false
+		want.Unlock()
 		mu.Lock()
 		defer mu.Unlock()
 		if stop != nil {
@@ -242,31 +255,70 @@ func listen(loop **tick.Loop, ov **overlay.Overlay, words []string) (set func(bo
 			stop = nil
 		}
 	}
-	return func(on bool) {
-		go func() {
-			mu.Lock()
-			defer mu.Unlock()
-			if stop != nil {
-				stop()
-				stop = nil
-			}
-			if !on {
-				fmt.Fprintln(os.Stderr, "opendive: listening off")
-				(*ov).Status(micOff, false)
-				return
-			}
-			(*ov).Status("Connecting", false)
-			var err error
-			stop, err = speech.Listen(words, func(s string) { (*ov).Status(s, false) }, func(w speech.Words) { (*loop).Words(w); (*ov).Heard(w.Text, w.Final) })
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "opendive: not listening:", err)
-				(*ov).Status("Not listening: "+err.Error()+". You can type.", false)
-				return
-			}
-			fmt.Fprintln(os.Stderr, "opendive: listening")
-			(*ov).Status("Listening", true)
-		}()
-	}, mute
+	turn = func() { // to on, with the microphone as it is now
+		mu.Lock()
+		defer mu.Unlock()
+		if stop != nil {
+			stop()
+			stop = nil
+		}
+		want.Lock()
+		on, name := on, *mic
+		want.Unlock()
+		if !on {
+			fmt.Fprintln(os.Stderr, "opendive: listening off")
+			(*ov).Status(micOff, false)
+			return
+		}
+		(*ov).Status("Connecting", false)
+		state := "Listening"
+		if name != "" && !slices.Contains(speech.Mics(), name) {
+			state = "Listening on the system's microphone: " + name + " is not connected"
+		}
+		var err error
+		stop, err = speech.Listen(name, words, func(s string) { (*ov).Status(s, false) }, turn, func(w speech.Words) { (*loop).Words(w); (*ov).Heard(w.Text, w.Final) })
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "opendive: not listening:", err)
+			(*ov).Status("Not listening: "+err.Error()+". You can type.", false)
+			return
+		}
+		fmt.Fprintln(os.Stderr, "opendive:", strings.ToLower(state[:1])+state[1:])
+		(*ov).Status(state, true)
+	}
+	set = func(b bool) {
+		want.Lock()
+		defer want.Unlock()
+		on = b
+		go turn()
+	}
+	use = func(name string) {
+		want.Lock()
+		defer want.Unlock()
+		if *mic = name; on {
+			go turn()
+		}
+	}
+	return set, use, mute
+}
+
+// saveMic makes name the microphone of the config; "" is the system's.
+func saveMic(path, name string) {
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintln(os.Stderr, "opendive: the microphone is not saved:", err)
+		return
+	}
+	s := regexp.MustCompile("(?m)^[ \t]*mic([ \t].*)?(\n|$)").ReplaceAllString(string(b), "")
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		s += "\n"
+	}
+	if name != "" {
+		s += "mic " + name + "\n"
+	}
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "opendive: the microphone is not saved:", err)
+	}
 }
 
 // config reads ~/.opendive/config: lines "NAME VALUE" set the default of flag

@@ -119,6 +119,8 @@ static const double penSpeed = 800; // points a second
 static NSImage *markImage; // the Mainplane mark
 static const double markY = 58, markR = 18, taskH = 24, pillY = markY + markR + 4; // the mark's center and radius, the task pill's height, and the top of the pills under the mark
 
+static NSPanel *markPanel;
+
 static NSColor *hairline(void) { return [NSColor colorWithWhite:0 alpha:0.25]; }
 
 // pill draws t in font f and color c on a dark rounded platter centered on
@@ -180,6 +182,7 @@ static double whitePill(NSString *t, NSColor *c, double cx, double y, double max
 	if (t.length) top = whitePill(t, [NSColor colorWithWhite:0.43 alpha:1], cx, top, W * 0.3) + 4;
 	if (self.hint.length) whitePill(self.hint, [NSColor colorWithWhite:0.11 alpha:1], cx, top, W * 0.4);
 	double now = NSDate.date.timeIntervalSince1970;
+	cx = NSMidX(markPanel.frame);
 	if (self.listening || self.thinking) { // a blue glow; it breathes while listening
 		double r = markR + 10 + (self.listening && !self.thinking ? 4 * sin(now * 4) : 0);
 		NSGradient *g = [[NSGradient alloc] initWithColors:@[[NSColor colorWithSRGBRed:0.27 green:0.75 blue:1 alpha:0.85], [NSColor colorWithSRGBRed:0 green:0.53 blue:0.64 alpha:0]]];
@@ -245,7 +248,9 @@ extern void odMarkClick(int menu);
 - (void)rightMouseDown:(NSEvent *)e { if (!own(e)) odMarkClick(1); }
 @end
 
-static NSPanel *inkPanel, *hudPanel, *taskPanel, *markPanel;
+static NSPanel *inkPanel, *hudPanel, *taskPanel;
+static NSPanel *pillPanel; // the tray's text field, nil when hidden
+static NSView *pillStop;
 static InkView *ink;
 static HudView *hudView;
 static TaskView *taskView;
@@ -264,6 +269,17 @@ static NSPanel *panel(NSView *v) {
 	return p;
 }
 
+static void showBusy(void) { [pillStop setValue:@(hudView.task || hudView.working) forKey:@"busy"]; }
+
+void od_pill(void *win, void *stop) {
+	pillPanel = (__bridge NSPanel *)win, pillStop = (__bridge NSView *)stop;
+	NSRect s = NSScreen.screens[0].frame;
+	double x = pillPanel ? NSMinX(pillPanel.frame) : NSMidX(s) - markR;
+	[markPanel setFrame:NSMakeRect(x, NSMaxY(s) - markY - markR, 2 * markR, 2 * markR) display:NO];
+	hudView.needsDisplay = YES;
+	showBusy();
+}
+
 void od_overlay_init(const char *svg) {
 	NSData *markSVG = [@(svg) dataUsingEncoding:NSUTF8StringEncoding];
 	dispatch_sync(dispatch_get_main_queue(), ^{
@@ -276,8 +292,7 @@ void od_overlay_init(const char *svg) {
 		[taskPanel orderOut:nil];
 		MarkView *mark = [MarkView new];
 		markPanel = panel(mark);
-		NSRect s = NSScreen.screens[0].frame;
-		[markPanel setFrame:NSMakeRect(NSMidX(s) - markR, NSMaxY(s) - markY - markR, 2 * markR, 2 * markR) display:NO];
+		od_pill(NULL, NULL);
 		mark.frame = NSMakeRect(0, 0, 2 * markR, 2 * markR);
 		markPanel.ignoresMouseEvents = NO, markPanel.sharingType = NSWindowSharingNone;
 		[hudPanel orderFrontRegardless]; // the HUD draws the mark over its click target
@@ -291,11 +306,11 @@ void od_overlay_init(const char *svg) {
 	});
 }
 
-// od_pass_click lets a press of ours at x,y fall through the task pill and the
+// od_pass_click lets a press of ours at x,y fall through the pills and the
 // mark to the app below, until its release: the model cannot see them, so its
 // clicks are not for them.
 void od_pass_click(double x, double y, int down) {
-	void (^pass)(BOOL) = ^(BOOL on) { taskPanel.ignoresMouseEvents = on, markPanel.ignoresMouseEvents = on; };
+	void (^pass)(BOOL) = ^(BOOL on) { taskPanel.ignoresMouseEvents = on, markPanel.ignoresMouseEvents = on, pillPanel.ignoresMouseEvents = on; };
 	if (!down) {
 		dispatch_async(dispatch_get_main_queue(), ^{ pass(NO); });
 		return;
@@ -303,7 +318,7 @@ void od_pass_click(double x, double y, int down) {
 	__block BOOL hit;
 	dispatch_sync(dispatch_get_main_queue(), ^{
 		NSPoint p = NSMakePoint(x, NSMaxY(NSScreen.screens[0].frame) - y);
-		hit = NSPointInRect(p, markPanel.frame) || (taskPanel.visible && NSPointInRect(p, taskPanel.frame));
+		hit = NSPointInRect(p, markPanel.frame) || NSPointInRect(p, pillPanel.frame) || (taskPanel.visible && NSPointInRect(p, taskPanel.frame));
 		if (hit) pass(YES);
 	});
 	if (hit) usleep(50000); // the window server takes 5 to 20 ms to see it
@@ -331,7 +346,7 @@ void od_hud(int what, double x, double y, const char *c) {
 		case 5: hudView.stats = t; break;
 		case 6: hudView.hint = t; break;
 		case 7: hudView.trouble = t; break;
-		case 8: hudView.working = x != 0; break;
+		case 8: hudView.working = x != 0, showBusy(); break;
 		}
 		hudView.needsDisplay = YES;
 	});
@@ -340,7 +355,7 @@ void od_hud(int what, double x, double y, const char *c) {
 void od_task(const char *c) {
 	NSString *t = @(c);
 	dispatch_async(dispatch_get_main_queue(), ^{
-		hudView.task = t.length > 0, hudView.needsDisplay = YES;
+		hudView.task = t.length > 0, hudView.needsDisplay = YES, showBusy();
 		if (!t.length) {
 			[taskPanel orderOut:nil];
 			return;

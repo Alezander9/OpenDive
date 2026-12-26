@@ -9,6 +9,7 @@ unsigned od_ink_window(void);
 void od_ink_set(const char *shapes);
 void od_hud(int what, double x, double y, const char *text);
 void od_task(const char *text);
+void od_pill(void *win, void *stop);
 void od_pass_click(double x, double y, int down);
 */
 import "C"
@@ -102,6 +103,10 @@ func (o *Overlay) Trouble(text string) { hud(hudTrouble, 0, 0, text) }
 
 // Hint shows how to start, under the mark; "" hides it.
 func (o *Overlay) Hint(text string) { hud(hudHint, 0, 0, text) }
+
+// Pill puts the mark at the left end of the tray's text field, a window, and
+// keeps the field's stop button up to date; with nil the mark is alone again.
+func Pill(win, stop unsafe.Pointer) { C.od_pill(win, stop) }
 
 var taskStop func()
 

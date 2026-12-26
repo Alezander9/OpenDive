@@ -7,7 +7,8 @@ package speech
 /*
 #cgo LDFLAGS: -L/usr/lib/swift -framework Speech -framework AVFoundation -framework CoreMedia -framework Foundation
 #include <stdlib.h>
-char *od_speech_start(const char *words);
+char *od_speech_mics(void);
+char *od_speech_start(const char *mic, const char *words);
 void od_speech_stop(void);
 void od_speech_feed(short *samples, int n);
 char *od_speech_finalize(void);
@@ -23,16 +24,25 @@ import (
 )
 
 var (
-	mu      sync.Mutex
-	started bool
-	g       *gate
-	onWords func(Words)
+	mu       sync.Mutex
+	started  bool
+	g        *gate
+	onWords  func(Words)
+	onChange func()
 )
 
-// Listen starts Apple's SpeechAnalyzer on the mic and calls f for each update
-// until stop: the utterance so far, then final at the end of speech. note is
-// for Windows, which downloads its model.
-func Listen(words []string, note func(string), f func(Words)) (stop func(), err error) {
+// Mics are the names of the microphones.
+func Mics() []string {
+	c := C.od_speech_mics()
+	defer C.free(unsafe.Pointer(c))
+	return strings.FieldsFunc(C.GoString(c), func(r rune) bool { return r == '\n' })
+}
+
+// Listen starts Apple's SpeechAnalyzer on the mic named, or on the system's when
+// that one is not there, and calls f for each update until stop: the utterance
+// so far, then final at the end of speech. It calls changed when it should start
+// again: a mic was plugged in or out. note is for Windows, which downloads its model.
+func Listen(mic string, words []string, note func(string), changed func(), f func(Words)) (stop func(), err error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if g == nil {
@@ -42,10 +52,12 @@ func Listen(words []string, note func(string), f func(Words)) (stop func(), err 
 	}
 	g.vad.Reset()
 	g.pre, g.speaking = nil, false
-	onWords = f
+	onWords, onChange = f, changed
+	m := C.CString(mic)
+	defer C.free(unsafe.Pointer(m))
 	w := C.CString(strings.Join(words, "\n"))
 	defer C.free(unsafe.Pointer(w))
-	if e := C.od_speech_start(w); e != nil {
+	if e := C.od_speech_start(m, w); e != nil {
 		defer C.free(unsafe.Pointer(e))
 		return nil, errors.New(C.GoString(e))
 	}
@@ -80,6 +92,9 @@ func odAudio(p *C.short, n C.int) {
 		}()
 	}
 }
+
+//export odChanged
+func odChanged() { go onChange() }
 
 // odWords takes partial words during speech only: after it, the final words
 // are on their way, and a late partial would outlive them.
