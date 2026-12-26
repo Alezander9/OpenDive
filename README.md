@@ -68,7 +68,7 @@ It listens from the start: just say what you want. Or use the keys:
 | `Ctrl+Option+Space` (Windows: `Ctrl+Alt+Space`) | turn the microphone off or on |
 | `Esc` `Esc` | stop everything |
 
-**To quit**, right-click the Dock icon (Windows: the taskbar icon) or the plane at the top of the screen.
+**To quit**, right-click the Dock icon (Windows: the taskbar icon) or the plane at the top of the screen. The plane's menu also has **Start fresh**: it stops all work and forgets everything so far, so old requests do not affect new ones.
 
 It sends nothing to the model until you first type or speak. The price so far is shown on screen, if it is known.
 

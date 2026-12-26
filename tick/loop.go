@@ -65,6 +65,7 @@ type Loop struct {
 	tasks   []task    // open, oldest first; while any is open the loop sends whenever it is free
 	said    []string  // every text line sent, for search
 	fresh   bool      // the model asked for a fresh context (newcontext)
+	clean   bool      // the user started fresh: the next context has nothing of the old one
 	aside   []string  // errors that wait for the next input
 	bad     bool      // the vendor refused the last request as it was: the next context is clean
 	escAt   time.Time // the user's last escape
@@ -251,17 +252,22 @@ func (l *Loop) send(ctx context.Context, q []*Processed) {
 	var parts []model.Part
 	rec := &log.Request{Kind: "request"}
 	l.mu.Lock()
-	fresh := l.fresh
-	l.fresh = false
+	fresh, clean := l.fresh, l.clean
+	l.fresh, l.clean = false, false
 	l.mu.Unlock()
-	if l.Cap > 0 && l.tokens > l.Cap || fresh || l.bad {
+	if l.Cap > 0 && l.tokens > l.Cap || fresh || clean || l.bad {
 		keep := keepRequests
 		if l.bad {
 			keep = 1 // the input of the refused request
 		}
+		if clean {
+			keep = 0
+		}
 		l.Model.Rebuild(keep)
 		rec.Rebuilt, l.tokens = true, 0
-		parts = append(parts, model.Part{Text: strings.Join(l.recap(), "\n")})
+		if !clean {
+			parts = append(parts, model.Part{Text: strings.Join(l.recap(), "\n")})
+		}
 		if !slices.ContainsFunc(q, func(p *Processed) bool { return len(p.JPEGs) > 0 }) && l.lastJPG != nil {
 			parts = append(parts, model.Part{JPEG: l.lastJPG})
 		}
@@ -427,12 +433,19 @@ func (l *Loop) failedLine(s string, unknown bool) {
 // was about to do; without it the user sees only silence.
 func (l *Loop) showCut() {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	what := map[string]string{"key": "key press", "click": "click", "scroll": "scrolling"}[l.by]
-	if l.by = ""; what == "" {
-		return
+	l.by = ""
+	l.mu.Unlock()
+	if what != "" {
+		l.tell("Your " + what + " cancelled its last step")
 	}
-	l.Env.Overlay.Hint("Your " + what + " cancelled its last step")
+}
+
+// tell shows the user text for a moment.
+func (l *Loop) tell(text string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.Env.Overlay.Hint(text)
 	if l.notice != nil {
 		l.notice.Stop()
 	}
@@ -442,6 +455,26 @@ func (l *Loop) showCut() {
 // StopTasks is the user's stop button: all tasks close, the rest of the
 // reply in flight is skipped and holds are released.
 func (l *Loop) StopTasks() {
+	l.stop()
+	l.Line("user stopped all tasks")
+}
+
+// StartFresh is StopTasks and forgets all: ticks, memory, notes and drawings.
+// As at the start, nothing is sent until the user asks for something. The
+// newest frame stays: it is the screen now.
+func (l *Loop) StartFresh() {
+	l.stop()
+	l.mu.Lock()
+	l.raw.Words, l.raw.Lines, l.raw.Asked = nil, nil, false
+	l.queue = slices.DeleteFunc(l.queue, func(p *Processed) bool { p.Text, p.Asked = nil, false; return p.Empty() })
+	l.memory, l.said, l.aside, l.asked, l.clean = nil, nil, nil, false, true
+	l.mu.Unlock()
+	l.Env.Overlay.Clear("")
+	l.Log.Event("started fresh", map[string]any{})
+	l.tell("Started fresh")
+}
+
+func (l *Loop) stop() {
 	l.mu.Lock()
 	l.tasks, l.by = nil, ""
 	if l.skip != nil {
@@ -452,7 +485,6 @@ func (l *Loop) StopTasks() {
 	l.Env.Overlay.Working(false)
 	input.ReleaseAll()
 	command.StopShells()
-	l.Line("user stopped all tasks")
 }
 
 // memoryVerb runs the commands that change the loop's own state.

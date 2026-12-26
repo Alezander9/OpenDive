@@ -127,6 +127,7 @@ func main() {
 		Stop:   func() { loop.StopTasks() },
 		Listen: lis,
 		Clear:  func() { ov.Clear("") },
+		Fresh:  func() { loop.StartFresh() },
 		Quit:   quit,
 	}, func() {
 		if !tray.Grants() {

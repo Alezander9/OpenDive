@@ -32,6 +32,7 @@ type Menu struct {
 	Stop   func()
 	Listen func(on bool)
 	Clear  func()
+	Fresh  func()
 	Quit   func()
 }
 
@@ -72,6 +73,9 @@ func odListen(on C.int) { menu.Listen(on != 0) }
 
 //export odClear
 func odClear() { menu.Clear() }
+
+//export odFresh
+func odFresh() { go menu.Fresh() }
 
 //export odQuit
 func odQuit() { menu.Quit() }
