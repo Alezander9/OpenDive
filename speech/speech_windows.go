@@ -30,6 +30,8 @@ const (
 
 var (
 	winmm           = syscall.NewLazyDLL("winmm.dll")
+	pWaveInNum      = winmm.NewProc("waveInGetNumDevs")
+	pWaveInCaps     = winmm.NewProc("waveInGetDevCapsW")
 	pWaveInOpen     = winmm.NewProc("waveInOpen")
 	pWaveInPrepare  = winmm.NewProc("waveInPrepareHeader")
 	pWaveInUnprep   = winmm.NewProc("waveInUnprepareHeader")
@@ -68,11 +70,52 @@ var (
 	done chan struct{}
 )
 
-// Listen starts Nemotron on the default mic and calls f for each update until
-// stop: the utterance so far, then final at the end of speech. note gets what it
-// is busy with before that: the first time, the download of the model. words are
-// not used yet (sherpa hotwords need beam search and a BPE vocabulary).
-func Listen(words []string, note func(string), f func(Words)) (stop func(), err error) {
+// Mics are the names of the microphones, cut at 31 characters by Windows.
+func Mics() (names []string) {
+	n, _, _ := pWaveInNum.Call()
+	for i := range n {
+		if name := micName(i); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// micName is the name of device i, "" when it has just gone.
+func micName(i uintptr) string {
+	var caps struct {
+		mid, pid       uint16
+		ver            uint32
+		name           [32]uint16
+		formats        uint32
+		channels, resv uint16
+	}
+	if r, _, _ := pWaveInCaps.Call(i, uintptr(unsafe.Pointer(&caps)), unsafe.Sizeof(caps)); r != 0 {
+		return ""
+	}
+	return strings.TrimSpace(syscall.UTF16ToString(caps.name[:]))
+}
+
+const mapper = 0xFFFFFFFF // WAVE_MAPPER, the system's microphone
+
+// device is the mic named, or the mapper when it is not there.
+func device(mic string) uintptr {
+	n, _, _ := pWaveInNum.Call()
+	for i := range n {
+		if mic != "" && micName(i) == mic {
+			return i
+		}
+	}
+	return mapper
+}
+
+// Listen starts Nemotron on the mic named, or on the system's when that one is
+// not there, and calls f for each update until stop: the utterance so far, then
+// final at the end of speech. It calls changed when it should start again: the
+// mic named was plugged in or out. note gets what it is busy with before that:
+// the first time, the download of the model. words are not used yet (sherpa
+// hotwords need beam search and a BPE vocabulary).
+func Listen(mic string, words []string, note func(string), changed func(), f func(Words)) (stop func(), err error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if quit != nil {
@@ -97,7 +140,11 @@ func Listen(words []string, note func(string), f func(Words)) (stop func(), err 
 		align, bits, ext uint16
 	}{1, 1, rate, 2 * rate, 2, 16, 0}
 	var h uintptr
-	if r, _, _ := pWaveInOpen.Call(uintptr(unsafe.Pointer(&h)), 0xFFFFFFFF, uintptr(unsafe.Pointer(&format)), ev, 0, 0x50000); r != 0 { // WAVE_MAPPER, CALLBACK_EVENT
+	dev, flags := device(mic), uintptr(0x50000) // CALLBACK_EVENT
+	if dev != mapper {
+		flags |= 4 // WAVE_MAPPED: converts to our format, as the mapper does
+	}
+	if r, _, _ := pWaveInOpen.Call(uintptr(unsafe.Pointer(&h)), dev, uintptr(unsafe.Pointer(&format)), ev, 0, flags); r != 0 {
 		syscall.CloseHandle(syscall.Handle(ev))
 		return nil, fmt.Errorf("no microphone (waveInOpen %d)", r)
 	}
@@ -115,6 +162,7 @@ func Listen(words []string, note func(string), f func(Words)) (stop func(), err 
 	quit, done = make(chan struct{}), make(chan struct{})
 	pcm := make(chan []int16, backlog)
 	go take(h, ev, hdrs, pcm, quit)
+	go watch(mic, dev != mapper, changed, quit)
 	go hear(pcm, f, quit, done)
 	q, d := quit, done
 	return func() {
@@ -131,6 +179,21 @@ func Listen(words []string, note func(string), f func(Words)) (stop func(), err 
 		quit = nil
 		mu.Unlock()
 	}, nil
+}
+
+// watch calls changed when the mic named comes or goes.
+func watch(mic string, there bool, changed func(), quit <-chan struct{}) {
+	for {
+		select {
+		case <-quit:
+			return
+		case <-time.After(time.Second):
+			if (device(mic) != mapper) != there {
+				changed()
+				return
+			}
+		}
+	}
 }
 
 // take moves the mic buffers in order from the driver to pcm, apart from the

@@ -4,6 +4,7 @@
 #include "_cgo_export.h"
 
 static void odToggleListen(void);
+static void odHidePill(void);
 void od_tray_open_typing(void);
 
 // FieldPanel can take the keyboard, though it has no title bar.
@@ -20,13 +21,24 @@ void od_tray_open_typing(void);
 }
 @end
 
-// StopView is the round stop button at the field's right end: it stops all tasks.
+// StopView is the round button at the pill's right end: it stops all tasks, or
+// hides the pill when there is nothing to stop.
 @interface StopView : NSView
+@property (nonatomic) BOOL busy; // set by the overlay (od_pill)
 @end
 @implementation StopView
+- (void)setBusy:(BOOL)b { _busy = b, self.needsDisplay = YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (void)mouseDown:(NSEvent *)e { if (CGEventGetIntegerValueField(e.CGEvent, kCGEventSourceUserData) != 0x0D17E) odStop(); } // not the model's own clicks (input_darwin.c mark)
+- (void)mouseDown:(NSEvent *)e { self.busy ? odStop() : odHidePill(); }
 - (void)drawRect:(NSRect)r {
+	if (!self.busy) {
+		NSBezierPath *x = [NSBezierPath bezierPath];
+		[x moveToPoint:NSMakePoint(8, 8)], [x lineToPoint:NSMakePoint(16, 16)];
+		[x moveToPoint:NSMakePoint(8, 16)], [x lineToPoint:NSMakePoint(16, 8)];
+		x.lineWidth = 1.5;
+		[[NSColor colorWithWhite:0.35 alpha:1] setStroke], [x stroke];
+		return;
+	}
 	[[NSColor colorWithWhite:0.07 alpha:1] setFill];
 	[[NSBezierPath bezierPathWithOvalInRect:self.bounds] fill];
 	[NSColor.whiteColor setFill];
@@ -34,7 +46,7 @@ void od_tray_open_typing(void);
 }
 @end
 
-@interface Tray : NSObject <NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate>
+@interface Tray : NSObject <NSApplicationDelegate, NSTextFieldDelegate, NSWindowDelegate, NSMenuDelegate>
 @property NSRunningApplication *user; // the app the user works in: the last active one but ours
 @property BOOL typeNext; // open the field once that app is active again
 @property NSStatusItem *item;
@@ -42,6 +54,7 @@ void od_tray_open_typing(void);
 @property NSPanel *typing;
 @property NSTextField *field;
 @property NSButton *mic;
+@property StopView *stopper;
 @end
 
 static Tray *tray;
@@ -81,60 +94,98 @@ static BOOL ready; // od_tray_ready ran
 - (void)stop { odStop(); }
 - (void)fresh { odFresh(); }
 - (void)quit { odQuit(); }
+- (void)pickMic:(NSMenuItem *)i { odMic((char *)[i.representedObject UTF8String]); }
+- (void)menuNeedsUpdate:(NSMenu *)m { // the microphones there are now
+	char *c = odMics();
+	NSArray<NSString *> *names = [@(c) componentsSeparatedByString:@"\n"];
+	free(c);
+	NSString *now = names[0];
+	[m removeAllItems];
+	void (^mic)(NSString *, NSString *) = ^(NSString *title, NSString *name) {
+		NSMenuItem *i = [m addItemWithTitle:title action:@selector(pickMic:) keyEquivalent:@""];
+		i.target = self, i.representedObject = name, i.state = [name isEqual:now];
+	};
+	mic(@"System default", @"");
+	for (NSUInteger i = 1; i < names.count; i++) if (names[i].length) mic(names[i], names[i]);
+	if (now.length && [names indexOfObject:now inRange:NSMakeRange(1, names.count - 1)] == NSNotFound) mic([now stringByAppendingString:@"  (not connected)"], now);
+}
 - (BOOL)validateMenuItem:(NSMenuItem *)i { return ready || i.action == @selector(quit); }
 
-// openTyping shows a white "Talk or type" field over the Mainplane mark at
-// the top center; Return sends it, Esc or a click elsewhere closes it, and
-// the focus goes back to the app the user was in.
+// openTyping gives the pill the keyboard. Return sends the text; after it, Esc
+// or a click elsewhere the user's app has the keyboard again and the pill stays.
 - (void)openTyping {
 	if (!ready) return;
-	self.typeNext = [self giveBack]; // the field closes when it loses the keyboard, so it opens after that
+	self.typeNext = [self giveBack]; // the field loses the keyboard with that, so it takes it after
 	if (self.typeNext) return;
+	[self showPill];
+	[self.typing makeKeyAndOrderFront:nil];
+	[self.typing makeFirstResponder:self.field];
+}
+
+// showPill shows the text field at the top center, the mark at its left end.
+- (void)showPill {
 	double w = 340, h = 36;
 	if (!self.typing) {
 		self.typing = [[FieldPanel alloc] initWithContentRect:NSMakeRect(0, 0, w, h) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO]; // takes keys while the user's app stays active (an accessory app may not be let to activate)
 		self.typing.opaque = NO, self.typing.backgroundColor = NSColor.clearColor, self.typing.hasShadow = YES;
-		self.typing.level = NSPopUpMenuWindowLevel + 1; // over the mark
+		self.typing.level = NSPopUpMenuWindowLevel - 1; // under the mark
 		self.typing.hidesOnDeactivate = NO, self.typing.canHide = NO;
 		self.typing.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
 		self.typing.sharingType = NSWindowSharingNone;
 		self.typing.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
 		self.typing.delegate = self;
 		NSView *bg = self.typing.contentView;
-		bg.wantsLayer = YES, bg.layer.backgroundColor = NSColor.whiteColor.CGColor, bg.layer.cornerRadius = h / 2;
-		self.field = [[NSTextField alloc] initWithFrame:NSMakeRect(16, 9, w - 84, 18)];
+		bg.wantsLayer = YES, bg.layer.cornerRadius = h / 2;
+		self.field = [[NSTextField alloc] initWithFrame:NSMakeRect(42, 9, w - 110, 18)];
 		self.field.bordered = NO, self.field.drawsBackground = NO, self.field.focusRingType = NSFocusRingTypeNone;
 		self.field.font = [NSFont systemFontOfSize:13];
 		self.field.usesSingleLineMode = YES, self.field.cell.wraps = NO, self.field.cell.scrollable = YES;
-		self.field.placeholderString = @"Talk or type";
 		self.field.delegate = self;
 		[bg addSubview:self.field];
 		self.mic = [NSButton buttonWithImage:[NSImage new] target:self action:@selector(toggleListen)]; // mute: type in a noisy place
 		self.mic.bordered = NO, self.mic.contentTintColor = [NSColor colorWithWhite:0.35 alpha:1], self.mic.frame = NSMakeRect(w - 62, 8, 24, 20);
 		[bg addSubview:self.mic];
 		[self show];
-		[bg addSubview:[[StopView alloc] initWithFrame:NSMakeRect(w - 32, 6, 24, 24)]];
+		self.stopper = [[StopView alloc] initWithFrame:NSMakeRect(w - 32, 6, 24, 24)];
+		[bg addSubview:self.stopper];
+		[self look];
 	}
 	NSRect s = NSScreen.screens[0].frame;
-	[self.typing setFrame:NSMakeRect(NSMidX(s) - w / 2, NSMaxY(s) - 58 - h / 2, w, h) display:NO]; // centered on the mark (overlay markY)
-	[self.typing makeKeyAndOrderFront:nil];
-	[self.typing makeFirstResponder:self.field];
+	[self.typing setFrame:NSMakeRect(NSMidX(s) - w / 2, NSMaxY(s) - 58 - h / 2, w, h) display:NO]; // the height of the mark (overlay markY)
+	[self.typing orderFrontRegardless];
+	odPill((__bridge void *)self.typing, (__bridge void *)self.stopper);
+}
+- (void)hidePill {
+	[self.typing orderOut:nil];
+	odPill(NULL, NULL);
+}
+- (void)letGo { // a panel gives the keyboard back only when it goes
+	[self.typing orderOut:nil];
+	[self.typing orderFrontRegardless];
+}
+- (void)look {
+	BOOL key = self.typing.keyWindow;
+	CALayer *l = self.typing.contentView.layer;
+	l.backgroundColor = [NSColor colorWithWhite:key ? 1 : 0.92 alpha:key ? 1 : 0.96].CGColor;
+	l.borderWidth = key ? 1.5 : 1, l.borderColor = (key ? NSColor.systemBlueColor : [NSColor colorWithWhite:0 alpha:0.25]).CGColor;
+	self.field.placeholderString = key ? @"Talk or type" : @"Control computer";
 }
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)tv doCommandBySelector:(SEL)sel {
 	if (sel == @selector(insertNewline:)) {
 		NSString *t = self.field.stringValue;
 		self.field.stringValue = @"";
-		[self.typing orderOut:nil];
+		[self letGo];
 		if (t.length) odTyped((char *)t.UTF8String);
 		return YES;
 	}
 	if (sel == @selector(cancelOperation:)) {
-		[self.typing orderOut:nil];
+		[self letGo];
 		return YES;
 	}
 	return NO;
 }
-- (void)windowDidResignKey:(NSNotification *)n { [self.typing orderOut:nil]; }
+- (void)windowDidBecomeKey:(NSNotification *)n { [self look]; }
+- (void)windowDidResignKey:(NSNotification *)n { [self look]; }
 @end
 
 static OSStatus hotkey(EventHandlerCallRef h, EventRef e, void *ctx) {
@@ -151,6 +202,7 @@ static NSMenuItem *add(NSMenu *m, NSString *title, SEL sel) {
 }
 
 static void odToggleListen(void) { [tray toggleListen]; }
+static void odHidePill(void) { [tray hidePill]; }
 
 void od_tray_toggle_listen(void) {
 	dispatch_async(dispatch_get_main_queue(), ^{ [tray toggleListen]; });
@@ -229,6 +281,8 @@ void od_tray_run(const char *svg) {
 	NSMenu *m = [NSMenu new];
 	add(m, @"Type an instruction  (ctrl+space or ctrl+opt+return)", @selector(openTyping));
 	tray.listen = add(m, @"Listening  (ctrl+opt+space)", @selector(toggleListen));
+	NSMenuItem *mics = [m addItemWithTitle:@"Microphone" action:nil keyEquivalent:@""];
+	mics.submenu = [NSMenu new], mics.submenu.delegate = tray;
 	add(m, @"Clear drawings", @selector(clear));
 	add(m, @"Stop all tasks  (esc esc)", @selector(stop));
 	add(m, @"Start fresh  (forget all so far)", @selector(fresh));
@@ -246,6 +300,7 @@ void od_tray_ready(void) {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		ready = YES;
 		[tray giveBack]; // the start made OpenDive the active app
+		[tray showPill];
 		EventTypeSpec spec = {kEventClassKeyboard, kEventHotKeyPressed};
 		InstallApplicationEventHandler(hotkey, 1, &spec, NULL, NULL);
 		EventHotKeyRef ref;

@@ -238,6 +238,7 @@ func polyline(p uintptr, n []float64, length float64) (done bool, tx, ty float64
 }
 
 const (
+	PillW  = 340.0 // the tray's text field
 	markY  = 58.0
 	taskH  = 24.0
 	markR  = 18.0
@@ -258,12 +259,15 @@ var ui struct {
 	thinking, listening, final bool
 	working                    bool
 	inkDrawing                 bool
+	pill                       uintptr // the tray's text field, 0 when hidden
 }
 
 const (
 	msgInk = 0x8000 + iota // WM_APP
 	msgHud
 	msgTask
+	msgPill
+	MsgBusy // to the tray's text field: Busy changed
 )
 
 var win struct {
@@ -289,10 +293,47 @@ func New() *Overlay {
 	return &Overlay{}
 }
 
-// passClicks lets clicks fall through the task pill and the mark to the app
+// Pill puts the mark at the left end of the tray's text field, the window h, and
+// over it; with 0 the mark is alone again.
+func Pill(h uintptr) {
+	uiMu.Lock()
+	ui.pill = h
+	uiMu.Unlock()
+	post(msgPill)
+}
+
+// Busy is whether there is work to stop.
+func Busy() bool {
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	return ui.task != "" || ui.working
+}
+
+func tellPill() {
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	if ui.pill != 0 {
+		pPostMessage.Call(ui.pill, MsgBusy, 0, 0)
+	}
+}
+
+// markX is the mark's center.
+func markX() float64 {
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	if ui.pill != 0 {
+		return win.W/2 - PillW/2 + markR
+	}
+	return win.W / 2
+}
+
+// passClicks lets clicks fall through the pills and the mark to the app
 // below: the model cannot see them, so its clicks are not for them.
 func passClicks(on bool) {
-	for _, h := range []uintptr{win.task, win.mark} {
+	uiMu.Lock()
+	pill := ui.pill
+	uiMu.Unlock()
+	for _, h := range []uintptr{win.task, win.mark, pill} {
 		ex, _, _ := pGetWindowLong.Call(h, ^uintptr(19)) // GWL_EXSTYLE
 		ex &^= 0x20                                      // TRANSPARENT
 		if on {
@@ -393,6 +434,12 @@ func wndProc(h, m, wp, lp uintptr) uintptr {
 		return 0
 	case msgTask:
 		layoutTask()
+		return 0
+	case msgPill:
+		r := markR * win.s
+		pSetWindowPos.Call(win.mark, 0, uintptr(math.Round(markX()*win.s-r)), uintptr(math.Round(markY*win.s-r)), 0, 0, 0x1|0x4|0x10) // NOSIZE, NOZORDER, NOACTIVATE
+		raise()
+		drawHud()
 		return 0
 	case 0x0113: // WM_TIMER: redraw while something moves or fades
 		uiMu.Lock()
@@ -594,6 +641,7 @@ func drawHud() {
 	if u.hint != "" {
 		whitePill(c, u.hint, gray(0.11, 1), cx, top, W*0.4)
 	}
+	cx = markX()
 	t := float64(now.UnixMilli()) / 1000
 	if u.listening || u.thinking { // a blue glow; it breathes while listening
 		r := markR + 10
@@ -661,11 +709,15 @@ func layoutTask() {
 	x, y := int(math.Round((win.W-w)/2*win.s)), int(math.Round(pillY*win.s))
 	c.present(x, y)
 	pShowWindow.Call(win.task, 4)
-	// Z order: the task pill, then the mark, then the HUD over both.
+	raise()
+	drawHud()
+}
+
+// raise puts the task pill, then the mark, then the HUD over all else.
+func raise() {
 	for _, h := range []uintptr{win.task, win.mark, win.hud} {
 		pSetWindowPos.Call(h, ^uintptr(0), 0, 0, 0, 0, 0x1|0x2|0x10) // HWND_TOPMOST, NOSIZE, NOMOVE, NOACTIVATE
 	}
-	drawHud()
 }
 
 // show hands the shapes to the ink window.
@@ -701,7 +753,10 @@ func (o *Overlay) Status(text string, live bool) {
 }
 
 // Working shows "Working" instead of the status.
-func (o *Overlay) Working(on bool) { setHud(func() { ui.working = on }) }
+func (o *Overlay) Working(on bool) {
+	setHud(func() { ui.working = on })
+	tellPill()
+}
 
 // Heard shows the utterance being heard, live.
 func (o *Overlay) Heard(text string, final bool) {
@@ -729,6 +784,7 @@ func (o *Overlay) Task(text string, stop func()) {
 	ui.task = text
 	uiMu.Unlock()
 	post(msgTask)
+	tellPill()
 }
 
 var markClick func(menu bool)
