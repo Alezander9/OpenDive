@@ -79,6 +79,7 @@ static BOOL ready; // od_tray_ready ran
 }
 - (void)clear { odClear(); }
 - (void)stop { odStop(); }
+- (void)fresh { odFresh(); }
 - (void)quit { odQuit(); }
 - (BOOL)validateMenuItem:(NSMenuItem *)i { return ready || i.action == @selector(quit); }
 
@@ -230,6 +231,7 @@ void od_tray_run(const char *svg) {
 	tray.listen = add(m, @"Listening  (ctrl+opt+space)", @selector(toggleListen));
 	add(m, @"Clear drawings", @selector(clear));
 	add(m, @"Stop all tasks  (esc esc)", @selector(stop));
+	add(m, @"Start fresh  (forget all so far)", @selector(fresh));
 	[m addItem:NSMenuItem.separatorItem];
 	add(m, @"Quit OpenDive  (or ctrl+c in its Terminal)", @selector(quit));
 	tray.item.menu = m;

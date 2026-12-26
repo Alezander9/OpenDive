@@ -26,6 +26,7 @@ type Menu struct {
 	Stop   func()
 	Listen func(on bool)
 	Clear  func()
+	Fresh  func()
 	Quit   func()
 }
 
@@ -388,6 +389,7 @@ func popMenu() {
 	pAppendMenu.Call(m, off|check, 2, wstr("Listening  (ctrl+alt+space)"))
 	pAppendMenu.Call(m, off, 3, wstr("Clear drawings"))
 	pAppendMenu.Call(m, off, 4, wstr("Stop all tasks  (esc esc)"))
+	pAppendMenu.Call(m, off, 6, wstr("Start fresh  (forget all so far)"))
 	pAppendMenu.Call(m, 0x800, 0, 0) // separator
 	pAppendMenu.Call(m, 0, 5, wstr("Quit OpenDive"))
 	var pt [2]int32
@@ -409,6 +411,8 @@ func popMenu() {
 		go menu.Stop()
 	case 5:
 		menu.Quit()
+	case 6:
+		go menu.Fresh()
 	}
 }
 
