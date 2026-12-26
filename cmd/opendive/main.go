@@ -48,13 +48,6 @@ func main() {
 		return
 	}
 	logins := filepath.Join(home, ".opendive", "login")
-	if len(os.Args) > 2 && os.Args[1] == "login" {
-		if err := login(os.Args[2], logins); err != nil {
-			fail(err)
-		}
-		fmt.Fprintln(os.Stderr, "opendive: logged in to", os.Args[2])
-		return
-	}
 	modelName := flag.String("model", "openai/gpt-6.1-terra", "a model of the Mainplane catalog, or google/gemini-4-hydrogen")
 	url := flag.String("url", "", "an OpenAI-compatible server, such as http://localhost:11434/v1; -model is then its name there")
 	urlKey := flag.String("urlkey", "", "the key for -url, if it needs one")
@@ -67,16 +60,33 @@ func main() {
 	ctxCap := flag.Int("cap", 32000, "rebuild the context past this many tokens")
 	listenOn := flag.Bool("listen", true, "start with the microphone on")
 	words := flag.String("words", "", "comma-separated names and words that speech should expect")
-	configKey := config(filepath.Join(home, ".opendive", "config"))
+	configPath := filepath.Join(home, ".opendive", "config")
+	configKey := config(configPath)
+	next := func(id string) string { // the model to use after a login or setkey of provider id
+		if *url == "" && strings.HasPrefix(*modelName, id+"/") {
+			return *modelName
+		}
+		return model.Of(id)
+	}
+	if len(os.Args) > 2 && os.Args[1] == "login" {
+		id := os.Args[2]
+		if err := login(id, logins); err != nil {
+			fail(err)
+		}
+		fmt.Fprintln(os.Stderr, "opendive: logged in to", id)
+		useModel(configPath, next(id), *url != "")
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "setkey" {
 		id := "openai"
 		if len(os.Args) > 2 {
 			id = os.Args[2]
 		}
-		if err := askKey(id, *modelName); err != nil {
+		if err := askKey(id, next(id)); err != nil {
 			fail(err)
 		}
 		fmt.Fprintln(os.Stderr, "opendive: key saved")
+		useModel(configPath, next(id), *url != "")
 		return
 	}
 	flag.Parse()
@@ -282,6 +292,40 @@ func config(path string) (key string) {
 		}
 	}
 	return key
+}
+
+// useModel makes id the model of the config. The lines that would win over it
+// or stop it (the url and its model, a key, an effort that id does not have)
+// become comments.
+func useModel(path, id string, url bool) {
+	if id == "" {
+		fmt.Fprintln(os.Stderr, "opendive: to use it, add a line to", path+": model NAME")
+		return
+	}
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		fail(err)
+	}
+	line, there := "model "+id, false
+	lines := strings.Split(strings.TrimRight(string(b), "\r\n"), "\n")
+	for i, ln := range lines {
+		name, val, _ := strings.Cut(strings.TrimSpace(ln), " ")
+		switch {
+		case name == "model" && !url:
+			lines[i], there = line, true
+		case name == "model" || name == "url" || name == "key" || name == "effort" && !model.HasEffort(id, strings.TrimSpace(val)):
+			lines[i] = "# " + ln
+			fmt.Fprintf(os.Stderr, "opendive: the %s line in %s would get in the way: it is a comment now\n", name, path)
+		}
+	}
+	if !there {
+		lines = append(lines, line)
+	}
+	if err := os.WriteFile(path, []byte(strings.TrimLeft(strings.Join(lines, "\n"), "\n")+"\n"), 0o600); err != nil {
+		fail(err)
+	}
+	fmt.Fprintln(os.Stderr, "opendive: the model is now", id+". If OpenDive is open, quit it and open it again.")
 }
 
 // params are the preset's at the effort named, or the lowest it has, and at
