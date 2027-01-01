@@ -244,6 +244,7 @@ func listen(loop **tick.Loop, ov **overlay.Overlay, mic *string, words []string)
 	var turn func()
 	var want sync.Mutex // for on and *mic: mu is held while the microphone starts
 	var on bool
+	var why string  // listening stopped by itself
 	mute = func() { // at once, for quit
 		want.Lock()
 		on = false
@@ -255,6 +256,19 @@ func listen(loop **tick.Loop, ov **overlay.Overlay, mic *string, words []string)
 			stop = nil
 		}
 	}
+	changed := func(stopped error) {
+		if stopped == nil {
+			turn()
+			return
+		}
+		fmt.Fprintln(os.Stderr, "opendive: not listening:", stopped)
+		want.Lock()
+		defer want.Unlock()
+		if on {
+			why = "Not listening: " + stopped.Error() + ". You can type."
+			tray.ToggleListen() // the microphone shows as off: one press starts it again
+		}
+	}
 	turn = func() { // to on, with the microphone as it is now
 		mu.Lock()
 		defer mu.Unlock()
@@ -263,11 +277,12 @@ func listen(loop **tick.Loop, ov **overlay.Overlay, mic *string, words []string)
 			stop = nil
 		}
 		want.Lock()
-		on, name := on, *mic
+		on, name, off := on, *mic, cmp.Or(why, micOff)
+		why = ""
 		want.Unlock()
 		if !on {
 			fmt.Fprintln(os.Stderr, "opendive: listening off")
-			(*ov).Status(micOff, false)
+			(*ov).Status(off, false)
 			return
 		}
 		(*ov).Status("Connecting", false)
@@ -276,7 +291,7 @@ func listen(loop **tick.Loop, ov **overlay.Overlay, mic *string, words []string)
 			state = "Listening on the system's microphone: " + name + " is not connected"
 		}
 		var err error
-		stop, err = speech.Listen(name, words, func(s string) { (*ov).Status(s, false) }, turn, func(w speech.Words) { (*loop).Words(w); (*ov).Heard(w.Text, w.Final) })
+		stop, err = speech.Listen(name, words, func(s string) { (*ov).Status(s, false) }, changed, func(w speech.Words) { (*loop).Words(w); (*ov).Heard(w.Text, w.Final) })
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "opendive: not listening:", err)
 			(*ov).Status("Not listening: "+err.Error()+". You can type.", false)
