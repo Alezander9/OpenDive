@@ -113,11 +113,12 @@ func device(mic string) uintptr {
 
 // Listen starts TinyASR on the mic named, or on the system's when that one is
 // not there, and calls f for each update until stop: the utterance so far, then
-// final at the end of speech. It calls changed when it should start again: the
-// mic named was plugged in or out. note gets what it is busy with before that
-// (the first time, the download of the model) and why it stopped by itself.
+// final at the end of speech. It calls changed with nil when it should start
+// again, because the mic named was plugged in or out, and with the reason when it
+// stopped by itself. note gets what it is busy with before it listens: the first
+// time, the download of the model.
 // words are names to expect.
-func Listen(mic string, words []string, note func(string), changed func(), f func(Words)) (stop func(), err error) {
+func Listen(mic string, words []string, note func(string), changed func(stopped error), f func(Words)) (stop func(), err error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if quit != nil {
@@ -174,15 +175,14 @@ func Listen(mic string, words []string, note func(string), changed func(), f fun
 		quit = nil
 		mu.Unlock()
 	})
-	fail := func(why string) {
-		fmt.Fprintln(os.Stderr, "opendive: not listening:", why)
+	fail := func(why error) {
 		stop()
-		note("Not listening: " + why + ". You can type.")
+		changed(why)
 	}
 	go func() {
 		defer close(taken)
 		if !take(h, ev, hdrs, pcm, q) {
-			go fail("this PC is too busy for speech recognition")
+			go fail(errors.New("this PC is too busy for speech recognition"))
 		}
 	}()
 	go watch(mic, dev != mapper, changed, q)
@@ -197,21 +197,21 @@ func Listen(mic string, words []string, note func(string), changed func(), f fun
 			}
 		})
 		if err != nil {
-			fail(err.Error())
+			fail(err)
 		}
 	}()
 	return stop, nil
 }
 
-// watch calls changed when the mic named comes or goes.
-func watch(mic string, there bool, changed func(), quit <-chan struct{}) {
+// watch calls changed with nil when the mic named comes or goes.
+func watch(mic string, there bool, changed func(error), quit <-chan struct{}) {
 	for {
 		select {
 		case <-quit:
 			return
 		case <-time.After(time.Second):
 			if (device(mic) != mapper) != there {
-				changed()
+				changed(nil)
 				return
 			}
 		}

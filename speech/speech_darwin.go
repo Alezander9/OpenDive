@@ -28,7 +28,7 @@ var (
 	started  bool
 	g        *gate
 	onWords  func(Words)
-	onChange func()
+	onChange func(error)
 )
 
 // Mics are the names of the microphones.
@@ -40,9 +40,9 @@ func Mics() []string {
 
 // Listen starts Apple's SpeechAnalyzer on the mic named, or on the system's when
 // that one is not there, and calls f for each update until stop: the utterance
-// so far, then final at the end of speech. It calls changed when it should start
+// so far, then final at the end of speech. It calls changed(nil) when it should start
 // again: a mic was plugged in or out. note is for Windows, which downloads its model.
-func Listen(mic string, words []string, note func(string), changed func(), f func(Words)) (stop func(), err error) {
+func Listen(mic string, words []string, note func(string), changed func(stopped error), f func(Words)) (stop func(), err error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if g == nil {
@@ -94,7 +94,7 @@ func odAudio(p *C.short, n C.int) {
 }
 
 //export odChanged
-func odChanged() { go onChange() }
+func odChanged() { go onChange(nil) }
 
 // odWords takes partial words during speech only: after it, the final words
 // are on their way, and a late partial would outlive them.
