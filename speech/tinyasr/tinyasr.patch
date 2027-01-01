@@ -1,0 +1,12 @@
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -450,7 +450,8 @@
+         // audio shows to go on; the open text is on screen either way)
+         if let Some(j) = (0..ws.len().saturating_sub(1)).rev().find(|&j| is_end(&ws[j].w, &self.m.asr.langs[self.lang])) {
+             let heard = (self.full_at as f64 / SR as f64 - ws[j].te) >= SURE;
+-            if !heard || !self.prev_ends.iter().any(|(te, w)| (te - ws[j].te).abs() < 0.12 && *w == norm(&ws[j].w)) {
++            let agreed = self.prev_ends.iter().any(|(te, w)| (te - ws[j].te).abs() < 0.12 && *w == norm(&ws[j].w));
++            if !(heard && agreed) && self.dec_len <= CAP {
+                 return;
+             }
+             let cut = at(j);

@@ -2,8 +2,8 @@
 //
 // It builds OpenDive.exe without a console window, which logs to
 // ~/.opendive/opendive.log, and OpenDive.com with one, which "OpenDive" in a
-// terminal runs. It copies the speech libraries beside them and adds a shortcut
-// to the Start menu. cgo needs gcc (MinGW-w64) on the PATH.
+// terminal runs. It copies the speech library beside them and adds a shortcut
+// to the Start menu.
 package main
 
 import (
@@ -22,9 +22,6 @@ func main() {
 	dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "OpenDive")
 	must(os.MkdirAll(dir, 0o755))
 	exe := filepath.Join(dir, "OpenDive.exe")
-	if _, err := exec.LookPath("gcc"); err != nil {
-		fail("gcc is missing: run \"winget install BrechtSanders.WinLibs.POSIX.UCRT\", then run this again in a new terminal")
-	}
 	if f, err := os.OpenFile(exe, os.O_WRONLY, 0); err == nil {
 		f.Close()
 	} else if !os.IsNotExist(err) {
@@ -32,15 +29,13 @@ func main() {
 	}
 	run("go", "build", "-ldflags=-H=windowsgui", "-o", exe, "./cmd/opendive")
 	run("go", "build", "-o", filepath.Join(dir, "OpenDive.com"), "./cmd/opendive")
-	libs, _ := filepath.Glob(filepath.Join(out("go", "list", "-m", "-f", "{{.Dir}}", "github.com/k2-fsa/sherpa-onnx-go-windows"), "lib", "x86_64-pc-windows-gnu", "*.dll"))
-	if len(libs) == 0 {
-		fail("no sherpa-onnx libraries")
-	}
+	libs, _ := filepath.Glob(filepath.Join(dir, "*.dll")) // of builds before TinyASR
 	for _, l := range libs {
-		b, err := os.ReadFile(l)
-		must(err)
-		must(os.WriteFile(filepath.Join(dir, filepath.Base(l)), b, 0o644))
+		must(os.Remove(l))
 	}
+	dll, err := os.ReadFile(filepath.Join("speech", "tinyasr", "tinyasr.dll"))
+	must(err)
+	must(os.WriteFile(filepath.Join(dir, "tinyasr.dll"), dll, 0o644))
 	ico := filepath.Join(dir, "OpenDive.ico")
 	must(os.WriteFile(ico, icon, 0o644))
 	lnk := filepath.Join(os.Getenv("APPDATA"), "Microsoft", "Windows", "Start Menu", "Programs", "OpenDive.lnk")

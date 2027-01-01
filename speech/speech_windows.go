@@ -1,31 +1,33 @@
 package speech
 
 import (
-	"archive/tar"
-	"compress/bzip2"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
-	sherpa "github.com/k2-fsa/sherpa-onnx-go-windows"
+	"github.com/Alezander9/OpenDive/speech/tinyasr"
 )
 
-// The engine is NVIDIA Nemotron Speech Streaming EN 0.6B (560 ms chunks,
-// int8) in sherpa-onnx, downloaded on the first Listen (463 MB).
+// The engine is Telegram's TinyASR, whose English model and voice detector are
+// downloaded on the first Listen (34 MB).
 const (
-	asrName = "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
-	asrURL  = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + asrName + ".tar.bz2"
-	bufs    = 16   // mic buffers queued in the driver
-	bufLen  = 800  // samples in one (50 ms)
-	tail    = 800  // ms of silence after an utterance
-	backlog = 1200 // buffers that wait for the recognizer at most (60 s)
+	modelURL = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/"
+	asrName  = "en-es-it-pt.tzf.gz"
+	asrSum   = "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20"
+	vadName  = "silero_vad.onnx.gz"
+	vadSum   = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
+	bufs     = 16  // mic buffers queued in the driver
+	bufLen   = 800 // samples in one (50 ms)
+	backlog  = 400 // buffers that wait for the recognizer at most (20 s)
 )
 
 var (
@@ -45,6 +47,7 @@ var (
 	pLocalAlloc     = kernel.NewProc("LocalAlloc")
 	pLocalFree      = kernel.NewProc("LocalFree")
 	pSetProcessInfo = kernel.NewProc("SetProcessInformation")
+	pSetPriority    = kernel.NewProc("SetThreadPriority")
 )
 
 // Windows runs a process without a visible window at low power (EcoQoS),
@@ -64,10 +67,9 @@ type waveHdr struct {
 
 var (
 	mu   sync.Mutex
-	g    *gate
-	rec  *sherpa.OnlineRecognizer
+	eng  *tinyasr.Engine
+	busy sync.Mutex // held by the listening that uses eng
 	quit chan struct{}
-	done chan struct{}
 )
 
 // Mics are the names of the microphones, cut at 31 characters by Windows.
@@ -109,30 +111,23 @@ func device(mic string) uintptr {
 	return mapper
 }
 
-// Listen starts Nemotron on the mic named, or on the system's when that one is
+// Listen starts TinyASR on the mic named, or on the system's when that one is
 // not there, and calls f for each update until stop: the utterance so far, then
 // final at the end of speech. It calls changed when it should start again: the
-// mic named was plugged in or out. note gets what it is busy with before that:
-// the first time, the download of the model. words are not used yet (sherpa
-// hotwords need beam search and a BPE vocabulary).
+// mic named was plugged in or out. note gets what it is busy with before that
+// (the first time, the download of the model) and why it stopped by itself.
+// words are names to expect.
 func Listen(mic string, words []string, note func(string), changed func(), f func(Words)) (stop func(), err error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if quit != nil {
 		return nil, errors.New("already listening")
 	}
-	if g == nil {
-		if g, err = newGate(); err != nil {
+	if eng == nil {
+		if eng, err = load(note); err != nil {
 			return nil, err
 		}
 	}
-	if rec == nil {
-		if rec, err = newRecognizer(note); err != nil {
-			return nil, err
-		}
-	}
-	g.vad.Reset()
-	g.pre, g.speaking = nil, false
 	ev, _, _ := pCreateEvent.Call(0, 0, 0, 0)
 	format := struct {
 		tag, channels    uint16
@@ -159,15 +154,15 @@ func Listen(mic string, words []string, note func(string), changed func(), f fun
 		pWaveInAdd.Call(h, uintptr(unsafe.Pointer(&hdrs[i])), size)
 	}
 	pWaveInStart.Call(h)
-	quit, done = make(chan struct{}), make(chan struct{})
+	q, taken := make(chan struct{}), make(chan struct{})
+	quit = q
 	pcm := make(chan []int16, backlog)
-	go take(h, ev, hdrs, pcm, quit)
-	go watch(mic, dev != mapper, changed, quit)
-	go hear(pcm, f, quit, done)
-	q, d := quit, done
-	return func() {
+	var out sync.Mutex // no words after stop
+	stop = sync.OnceFunc(func() {
+		out.Lock()
 		close(q)
-		<-d
+		out.Unlock()
+		<-taken
 		pWaveInReset.Call(h)
 		for i := range hdrs {
 			pWaveInUnprep.Call(h, uintptr(unsafe.Pointer(&hdrs[i])), size)
@@ -178,7 +173,34 @@ func Listen(mic string, words []string, note func(string), changed func(), f fun
 		mu.Lock()
 		quit = nil
 		mu.Unlock()
-	}, nil
+	})
+	fail := func(why string) {
+		fmt.Fprintln(os.Stderr, "opendive: not listening:", why)
+		stop()
+		note("Not listening: " + why + ". You can type.")
+	}
+	go func() {
+		defer close(taken)
+		if !take(h, ev, hdrs, pcm, q) {
+			go fail("this PC is too busy for speech recognition")
+		}
+	}()
+	go watch(mic, dev != mapper, changed, q)
+	go func() {
+		err := hear(eng, words, pcm, q, func(w Words) {
+			out.Lock()
+			defer out.Unlock()
+			select {
+			case <-q:
+			default:
+				f(w)
+			}
+		})
+		if err != nil {
+			fail(err.Error())
+		}
+	}()
+	return stop, nil
 }
 
 // watch calls changed when the mic named comes or goes.
@@ -197,14 +219,16 @@ func watch(mic string, there bool, changed func(), quit <-chan struct{}) {
 }
 
 // take moves the mic buffers in order from the driver to pcm, apart from the
-// recognizer: the driver drops audio when it has no free buffer.
-func take(h, ev uintptr, hdrs []waveHdr, pcm chan<- []int16, quit <-chan struct{}) {
-	defer close(pcm)
+// recognizer: the driver drops audio when it has no free buffer. It ends at
+// quit, or with false when the recognizer is too far behind.
+func take(h, ev uintptr, hdrs []waveHdr, pcm chan<- []int16, quit <-chan struct{}) bool {
+	runtime.LockOSThread()            // the thread ends with this goroutine
+	pSetPriority.Call(^uintptr(1), 2) // HIGHEST: on a busy PC the driver runs out of buffers in 0.8 s
 	i := 0
 	for {
 		select {
 		case <-quit:
-			return
+			return true
 		default:
 		}
 		pWaitForSingle.Call(ev, 100)
@@ -216,149 +240,77 @@ func take(h, ev uintptr, hdrs []waveHdr, pcm chan<- []int16, quit <-chan struct{
 			select {
 			case pcm <- b:
 			default:
-				fmt.Fprintln(os.Stderr, "opendive: speech recognition is a minute behind: lost 50 ms of audio")
+				return false
 			}
 		}
 	}
 }
 
-// hear gates the mic audio and runs the recognizer on speech. A stream goes on
-// across pauses, because one for each utterance costs words, and one for ever
-// gets worse: a new one starts after 5 s without speech.
-func hear(pcm <-chan []int16, f func(Words), quit, done chan struct{}) {
-	defer close(done)
-	silence := make([]float32, rate*tail/1000)
-	fresh := func() *sherpa.OnlineStream {
-		s := sherpa.NewOnlineStream(rec)
-		s.AcceptWaveform(rate, silence) // without it, it often misses the first word
-		return s
+// hear runs the recognizer until quit. A step of it can take seconds on a busy
+// PC: stop does not wait for it, and the next listening starts after it.
+func hear(eng *tinyasr.Engine, words []string, pcm <-chan []int16, quit <-chan struct{}, f func(Words)) error {
+	busy.Lock()
+	defer busy.Unlock()
+	s, err := eng.Session(words)
+	if err != nil {
+		return err
 	}
-	s := fresh()
-	defer func() { sherpa.DeleteOnlineStream(s) }()
-	given, last := 0, "" // given is the length of the text in finals
-	quiet := 0           // samples since the last speech
-	decode := func() string {
-		for rec.IsReady(s) {
-			rec.Decode(s)
-		}
-		return rec.GetResult(s).Text
-	}
-	for b := range pcm {
+	defer s.Close()
+	for {
 		select {
 		case <-quit:
-			continue // until take has closed pcm
-		default:
-		}
-		feed, end := g.hear(b)
-		if len(feed) == 0 {
-			if quiet += len(b); quiet >= 5*rate && given > 0 {
-				sherpa.DeleteOnlineStream(s)
-				s, given = fresh(), 0
+			return nil
+		case b := <-pcm:
+			text, final, err := s.Hear(b)
+			if err != nil {
+				return err
 			}
-			continue
-		}
-		quiet = 0
-		s.AcceptWaveform(rate, samples(feed))
-		if t := phrase(decode()[given:]); t != "" && t != last && g.speaking {
-			last = t
-			f(Words{At: time.Now(), Text: t})
-		}
-		if end {
-			at := time.Now().Add(-hang - time.Duration(len(pcm))*bufLen*time.Second/rate)
-			s.AcceptWaveform(rate, silence) // pushes the last chunk through
-			all := decode()
-			if t := phrase(all[given:]); t != "" {
-				f(Words{At: at, Text: t, Final: true})
+			if text != "" {
+				f(Words{At: time.Now().Add(-time.Duration(len(pcm)) * bufLen * time.Second / rate), Text: text, Final: final})
 			}
-			given, last = len(all), ""
 		}
 	}
 }
 
-// phrase is the text of an utterance without the punctuation that ends the one
-// before it.
-func phrase(s string) string { return strings.TrimSpace(strings.TrimLeft(s, " .,?!")) }
-
-func samples(s []int16) []float32 {
-	f := make([]float32, len(s))
-	for i, v := range s {
-		f[i] = float32(v) / 32768
-	}
-	return f
-}
-
-func newRecognizer(note func(string)) (*sherpa.OnlineRecognizer, error) {
+// load gets the model, the first time from the internet, and starts TinyASR.
+func load(note func(string)) (*tinyasr.Engine, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(home, ".opendive", "models", asrName)
-	if err := untar(asrURL, dir, note); err != nil {
+	dir := filepath.Join(home, ".opendive", "models")
+	get := func(name, sum string) ([]byte, error) {
+		path := filepath.Join(dir, name)
+		if err := download(modelURL+name, path, sum, func(pc int) { note(fmt.Sprintf("Downloading the speech model, %d%%. You can type.", pc)) }); err != nil {
+			return nil, err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		z, err := gzip.NewReader(f)
+		if err != nil {
+			return nil, err
+		}
+		return io.ReadAll(z)
+	}
+	vad, err := get(vadName, vadSum)
+	if err != nil {
+		return nil, err
+	}
+	asr, err := get(asrName, asrSum)
+	if err != nil {
 		return nil, err
 	}
 	note("Loading the speech model. You can type.")
-	m := func(n string) string { return filepath.Join(dir, n) }
-	r := sherpa.NewOnlineRecognizer(&sherpa.OnlineRecognizerConfig{
-		FeatConfig: sherpa.FeatureConfig{SampleRate: rate, FeatureDim: 80},
-		ModelConfig: sherpa.OnlineModelConfig{
-			Transducer: sherpa.OnlineTransducerModelConfig{Encoder: m("encoder.int8.onnx"), Decoder: m("decoder.int8.onnx"), Joiner: m("joiner.int8.onnx")},
-			Tokens:     m("tokens.txt"), NumThreads: 2, Provider: "cpu",
-		},
-		DecodingMethod: "greedy_search",
-	})
-	if r == nil {
-		return nil, fmt.Errorf("cannot load %s", dir)
-	}
-	return r, nil
-}
-
-// untar downloads a .tar.bz2 model and unpacks its one folder to dir, unless
-// dir is there.
-func untar(url, dir string, note func(string)) error {
-	if _, err := os.Stat(dir); err == nil {
-		return nil
-	}
-	archive := dir + ".tar.bz2"
-	fmt.Fprintln(os.Stderr, "opendive: downloading the speech model (463 MB) to", archive)
-	if err := download(url, archive, func(pc int) { note(fmt.Sprintf("Downloading the speech model, %d%% of 463 MB. You can type.", pc)) }); err != nil {
-		return err
-	}
-	note("Unpacking the speech model. You can type.")
-	f, err := os.Open(archive)
+	e, err := tinyasr.Load(asr, vad)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer f.Close()
-	tmp := dir + ".part"
-	os.RemoveAll(tmp)
-	tr := tar.NewReader(bzip2.NewReader(f))
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		_, rel, _ := strings.Cut(h.Name, "/")
-		if h.Typeflag != tar.TypeReg || rel == "" || strings.Contains(rel, "..") {
-			continue
-		}
-		p := filepath.Join(tmp, filepath.FromSlash(rel))
-		os.MkdirAll(filepath.Dir(p), 0o755)
-		out, err := os.Create(p)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(out, tr)
-		out.Close()
-		if err != nil {
-			return err
-		}
+	old, _ := filepath.Glob(filepath.Join(dir, "sherpa-onnx-nemotron-*")) // the model before TinyASR: 634 MB
+	for _, p := range append(old, filepath.Join(dir, "silero_vad.onnx")) {
+		os.RemoveAll(p)
 	}
-	if err := os.Rename(tmp, dir); err != nil {
-		return err
-	}
-	f.Close()
-	return os.Remove(archive)
+	return e, nil
 }
