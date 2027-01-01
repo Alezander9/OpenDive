@@ -37,12 +37,11 @@ open /Applications/OpenDive.app
 
 `setkey` asks for your OpenAI API key. On first start, allow Screen Recording, Accessibility and the microphone when asked, one after the other. macOS may ask to quit and reopen OpenDive: let it.
 
-**Windows 11.** Install Git, Go and gcc:
+**Windows 11.** Install Git and Go:
 
 ```powershell
 winget install Git.Git
 winget install GoLang.Go
-winget install BrechtSanders.WinLibs.POSIX.UCRT
 ```
 
 Then, in a new PowerShell window:
@@ -54,7 +53,7 @@ go run ./build
 & "$env:LOCALAPPDATA\OpenDive\OpenDive" setkey
 ```
 
-Then open OpenDive from the Start menu. The first start downloads a 463 MB speech model; until it is done, you can type.
+Then open OpenDive from the Start menu. The first start downloads a 34 MB speech model; until it is done, you can type.
 
 **With a coding agent.** It can do all of this but the permissions. It gives `setkey` the key through a pipe, such as `printenv OPENAI_API_KEY | … setkey`, and reads `~/.opendive/opendive.log` to see what OpenDive waits for.
 
@@ -144,4 +143,4 @@ The model never asks here either. Skydive most likely feeds the frames in on Ope
 
 Issues are welcome. We do not take pull requests: we write the code ourselves and credit you as co-author.
 
-MIT license. A side project from [Mainplane](https://github.com/mainplane-ai/mainplane), not affiliated with OpenAI.
+MIT license; on Windows, speech recognition is Telegram's [TinyASR](https://github.com/dkaraush/tinyasr), under [Apache 2.0](speech/tinyasr/LICENSE). A side project from [Mainplane](https://github.com/mainplane-ai/mainplane), not affiliated with OpenAI.
